@@ -34,3 +34,17 @@ void time_utils_reset(HAL_timer_t *timer)
 {
     timer->finish_time_us = time_bsp_get_us() + timer->duration_us;
 }
+
+/**
+ * @brief Advances the timer to the next deadline on a fixed grid.
+ *
+ * Unlike reset(), this does not use the current time: the next deadline is
+ * the old deadline plus one duration. If the caller was late, the following
+ * deadlines stay on the original grid instead of accumulating the lateness.
+ *
+ * @param timer Pointer to the timer to advance.
+ */
+void time_utils_advance(HAL_timer_t *timer)
+{
+    timer->finish_time_us += timer->duration_us;
+}

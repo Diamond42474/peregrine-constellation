@@ -305,14 +305,15 @@ int _handle_tx(modem_handle_t *handle)
 
     if (!time_utils_done(&handle->ptt_timer))
     {
-        return 0; // Not time to send next symbol yet
+        time_utils_reset(&handle->symbol_timer); // anchor the grid while waiting on PTT
+        return 0;
     }
 
     if (!time_utils_done(&handle->symbol_timer))
     {
         return 0; // Not time to send next symbol yet
     }
-    time_utils_reset(&handle->symbol_timer);
+    time_utils_advance(&handle->symbol_timer);
 
     if (bit_unpacker_empty(&handle->bit_unpacker) && !circular_buffer_count(&handle->tx_buffer)) // No more data to send
     {
