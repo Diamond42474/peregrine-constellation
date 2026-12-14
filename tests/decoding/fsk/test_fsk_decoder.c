@@ -170,14 +170,9 @@ uint16_t lowpass_process(lowpass_t *filt, uint16_t input)
 
 void process(void)
 {
-    for (int i = 0; i < 100; i++)
-    {
-        fsk_decoder_task(&handle, &decoder_handle);
-    }
-    return;
     for (int i = 0; i < MAX_LOOPS; i++)
     {
-        if (!fsk_decoder_busy(&handle, &decoder_handle))
+        if (circular_buffer_is_empty(&decoder_handle.input_buffer))
         {
             break;
         }

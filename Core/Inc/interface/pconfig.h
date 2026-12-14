@@ -27,6 +27,11 @@
 #define pconfigFSK_POWER_THRESHOLD (0.5f)       // Power threshold for FSK decoding (tune based on testing environment)
 #define pconfigDECODER_BUFFER_SYMBOL_COUNT (32) // Multiple of symbol size
 #define pconfigDECODER_OUTPUT_BUFFER_SIZE (10)  // Number of packets that can be buffered for the application to read
+// Maximum ADC samples the FSK decoder processes per decoder_task() call. Any
+// remainder stays in the input buffer and is processed on the next call. This
+// bounds how long the decoder can block the TX bit timer; 128 is 1/8 of the
+// 1024-sample ADC DMA block.
+#define pconfigDECODER_MAX_SAMPLES_PER_TASK (128)
 
 // Modem
 #define pconfigMODEM_TX_BUFFER_SIZE (pconfigMAX_PAYLOAD_SIZE * 2) // Buffer for outgoing data to be transmitted, should be multiple of max payload size
