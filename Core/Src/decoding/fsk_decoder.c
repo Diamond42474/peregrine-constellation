@@ -380,8 +380,10 @@ int _process_afsk_samples(fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
     }
 
     uint16_t sample;
-    static int count = 0;
-    while (circular_buffer_is_empty(&ctx->input_buffer) == false)
+    size_t processed = 0;
+
+    while (!circular_buffer_is_empty(&ctx->input_buffer) &&
+           processed < pconfigDECODER_MAX_SAMPLES_PER_TASK)
     {
         if (circular_buffer_pop(&ctx->input_buffer, &sample))
         {
@@ -390,6 +392,7 @@ int _process_afsk_samples(fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
             goto failed;
         }
         _process_sample(sample, handle, ctx);
+        processed++;
     }
 
 failed:
