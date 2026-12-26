@@ -1,4 +1,4 @@
-##  (2026-08-17)
+##  (2026-12-26)
 
 
 ### Features
@@ -32,9 +32,12 @@
 
 ### Bug Fixes
 
+* 500 baud FSK filter tuning ([352cf37](https://github.com/Diamond42474/peregrine-constellation/commit/352cf37643a65f9ac1e0b178066995030c1d63d7))
 * Bad MSB/LSB handling when dealing with uint16_t preamble ([288d2c3](https://github.com/Diamond42474/peregrine-constellation/commit/288d2c3399dc398ecfaa2a31be648361b68da01a))
 * byte assembler preamle takes into account bit order ([3dc15f7](https://github.com/Diamond42474/peregrine-constellation/commit/3dc15f754beff1f19e13b48fb39fdeb9ddfa7e91))
 * byte assembler sends preamble so framer knows when new message starts ([24e343f](https://github.com/Diamond42474/peregrine-constellation/commit/24e343f17da9539ca787342d2de6ed1e9938f239))
+* default 500 baud ([986bba6](https://github.com/Diamond42474/peregrine-constellation/commit/986bba6ef8c89a5949935e91523977cb67d8e40f))
+* default 500 baud threshold 0.10 ([d8301f5](https://github.com/Diamond42474/peregrine-constellation/commit/d8301f5e413c0d73096a3802c16275dbc949d888))
 * Error that would cause us to never know if the CB was being overflown. This should be a config option later though ([cca395b](https://github.com/Diamond42474/peregrine-constellation/commit/cca395b6359752b42cebe8f655b8f3655983325d))
 * Fixed bit unpacker bug that never told us when we no longer have a byte ([a652bc4](https://github.com/Diamond42474/peregrine-constellation/commit/a652bc4e6fc0c84f86520c0555807d8544a55b51))
 * Fixed bug that was caused by not setting the decoder input buffer size ([9e3948b](https://github.com/Diamond42474/peregrine-constellation/commit/9e3948b359734c12d685c0133d3579ad595356fa))
