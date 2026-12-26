@@ -20,7 +20,7 @@
 #define pconfigPREAMBLE_BYTE_1 0xAB
 #define pconfigPREAMBLE_BYTE_2 0xBA
 
-#define pconfigBAUD_RATE (250)
+#define pconfigBAUD_RATE (500)
 #define pconfigMODEM_FREQ_0 (1200)
 #define pconfigMODEM_FREQ_1 (2200)
 
