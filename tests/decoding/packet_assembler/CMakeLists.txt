@@ -16,6 +16,7 @@ set(UNIT_SOURCES
     ${PROJECT_SOURCE_DIR}/Core/Src/encoding/packet_serializer.c
     ${PROJECT_SOURCE_DIR}/Core/Src/utils/circular_buffer.c
     ${PROJECT_SOURCE_DIR}/Core/Src/packet.c
+    ${PROJECT_SOURCE_DIR}/Core/Src/crc16.c
 )
 
 set(UNIT_LIBS
