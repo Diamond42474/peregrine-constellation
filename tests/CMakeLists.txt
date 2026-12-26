@@ -1,2 +1,3 @@
 add_subdirectory(vendor)
 add_subdirectory(decoding)
+add_subdirectory(packet_crc)
