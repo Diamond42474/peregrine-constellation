@@ -25,6 +25,13 @@
 #define pconfigMODEM_FREQ_1 (2200)
 
 #define pconfigFSK_POWER_THRESHOLD (0.5f)       // Power threshold for FSK decoding (tune based on testing environment)
+// The receiver decides each bit from the instantaneous difference of the two
+// tone envelopes, so the filters and envelope smoothing must settle well
+// within one symbol. At 500 baud a symbol is 2 ms; these values settle to the
+// 0.5 threshold in ~1.3 ms (and to 0.9 in ~2 ms). The old 200 Hz/1 ms values
+// needed ~3 ms to 0.5, which is why 500 baud dropped most bits.
+#define pconfigFSK_FILTER_GAP_HZ (400)           // Half-band around each tone; keep < (freq_1-freq_0)/2
+#define pconfigFSK_ENVELOPE_TAU_S (0.0003f)      // Envelope smoothing time constant
 #define pconfigDECODER_BUFFER_SYMBOL_COUNT (32) // Multiple of symbol size
 #define pconfigDECODER_OUTPUT_BUFFER_SIZE (10)  // Number of packets that can be buffered for the application to read
 // Maximum ADC samples the FSK decoder processes per decoder_task() call. Any
