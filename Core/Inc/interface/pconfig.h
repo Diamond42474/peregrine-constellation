@@ -24,7 +24,7 @@
 #define pconfigMODEM_FREQ_0 (1200)
 #define pconfigMODEM_FREQ_1 (2200)
 
-#define pconfigFSK_POWER_THRESHOLD (0.5f)       // Power threshold for FSK decoding (tune based on testing environment)
+#define pconfigFSK_POWER_THRESHOLD (0.10f)      // Power threshold for FSK decoding (0.10 for 500 baud/44100; tune for other environments)
 // The receiver decides each bit from the instantaneous difference of the two
 // tone envelopes, so the filters and envelope smoothing must settle well
 // within one symbol. At 500 baud a symbol is 2 ms; these values settle to the
