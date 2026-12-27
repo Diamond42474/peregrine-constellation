@@ -50,8 +50,8 @@ biquad_t bp2200_1, bp2200_2;
 
 void filters_init()
 {
-    init_bandpass_4th(1000.0f, 1400.0f, 70400.0f, &bp1200_1, &bp1200_2);
-    init_bandpass_4th(2000.0f, 2400.0f, 70400.0f, &bp2200_1, &bp2200_2);
+    init_bandpass_4th(1000.0f, 1400.0f, 76800.0f, &bp1200_1, &bp1200_2);
+    init_bandpass_4th(2000.0f, 2400.0f, 76800.0f, &bp2200_1, &bp2200_2);
 }
  */
 
@@ -68,5 +68,5 @@ void env_metric_init(env_metric_t *s, float sample_rate, float tau_seconds)
 
 /* Example usage:
 env_metric_t em;
-env_metric_init(&em, 70400.0f, 0.002f); // 2 ms
+env_metric_init(&em, 76800.0f, 0.002f); // 2 ms
 */

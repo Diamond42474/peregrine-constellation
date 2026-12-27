@@ -15,7 +15,7 @@
 #define F1 (2200.0f)
 // Fixture-specific threshold: the 32-baud/79200 Hz recorded sample needs the
 // old 0.5 behavior. Do not inherit pconfigFSK_POWER_THRESHOLD, which is tuned
-// for the 500 baud/44100 Hz production path.
+// for the 500 baud/48000 Hz production path.
 #define POWER_THRESHOLD (0.5f)
 #define SAMPLE_RATE (79200)       // Based off decoder_example.c calculated for 32 baud
 #define SYMBOL_SAMPLE_SIZE (2475) // Based off decoder_example.c calculated for 32 baud

@@ -24,7 +24,7 @@
 #define pconfigMODEM_FREQ_0 (1200)
 #define pconfigMODEM_FREQ_1 (2200)
 
-#define pconfigFSK_POWER_THRESHOLD (0.10f)      // Power threshold for FSK decoding (0.10 for 500 baud/44100; tune for other environments)
+#define pconfigFSK_POWER_THRESHOLD (0.10f)      // Power threshold for FSK decoding (0.10 for 500 baud/48000; tune for other environments)
 // The receiver decides each bit from the instantaneous difference of the two
 // tone envelopes, so the filters and envelope smoothing must settle well
 // within one symbol. At 500 baud a symbol is 2 ms; these values settle to the
@@ -52,7 +52,7 @@
     (((((4 * MAX((f1), (f2))) / (baud)) > MIN_SAMPLES_PER_BIT) ? ((4 * MAX((f1), (f2))) / (baud)) : MIN_SAMPLES_PER_BIT) * \
      (baud) * OVERSAMPLING_FACTOR)
 
-#define pconfigSAMPLE_RATE_HZ (44100) //(CALCULATE_SAMPLE_RATE(pconfigMODEM_FREQ_0, pconfigMODEM_FREQ_1, pconfigBAUD_RATE))
+#define pconfigSAMPLE_RATE_HZ (48000) // 48 kHz: exact ADC rate; integer samples/symbol for standard bauds
 #define pconfigSAMPLES_PER_SYMBOL (pconfigSAMPLE_RATE_HZ / pconfigBAUD_RATE)
 
 // DEBUG CONFIGURATIONS
