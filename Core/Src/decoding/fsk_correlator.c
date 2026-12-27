@@ -9,8 +9,9 @@
 
 static bool preamble_bit(unsigned index)
 {
-    const uint16_t preamble = 0xABBA;
-    return (preamble >> (15u - (index & 15u))) & 1u;
+    // 0xAA repeated: 1,0,1,0,... MSB-first.  This is the timing preamble,
+    // not the 0x7E frame sync; the byte assembler owns the sync.
+    return ((pconfigTX_PREAMBLE_VALUE >> (7u - (index & 7u))) & 1u) != 0u;
 }
 
 static void correlator_clear_state(fsk_correlator_t *correlator)
@@ -73,11 +74,11 @@ static int correlator_run_search(fsk_correlator_t *correlator)
         int match_start = -1;
         float match_margin = 0.0f;
 
-        for (int start = 0; start + 16 <= bit_count; start++) {
+        for (int start = 0; start + pconfigTX_PREAMBLE_BITS <= bit_count; start++) {
             int matches = 0;
             float margin_sum = 0.0f;
 
-            for (int j = 0; j < 16; j++) {
+            for (int j = 0; j < pconfigTX_PREAMBLE_BITS; j++) {
                 if (bits[start + j] == preamble_bit((unsigned)j)) {
                     matches++;
                 }

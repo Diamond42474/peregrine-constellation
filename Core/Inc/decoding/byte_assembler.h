@@ -9,10 +9,9 @@
 
 typedef struct
 {
-    uint16_t preamble;
+    uint8_t preamble;
 
-    uint16_t preamble_buffer;
-    int preamble_bits;
+    uint8_t preamble_buffer;
     bool preamble_found;
 
     unsigned char current_byte;
@@ -32,7 +31,7 @@ int byte_assembler_deinit(byte_assembler_handle_t *handle);
 
 int byte_assembler_set_byte_buffer_size(byte_assembler_handle_t *handle, size_t size);
 int byte_assembler_set_bit_buffer_size(byte_assembler_handle_t *handle, size_t size);
-int byte_assembler_set_preamble(byte_assembler_handle_t *handle, uint16_t preamble);
+int byte_assembler_set_preamble(byte_assembler_handle_t *handle, uint8_t preamble);
 
 int byte_assembler_process_bit(byte_assembler_handle_t *handle, decoder_handle_t *ctx, bool bit);
 int byte_assembler_reset(byte_assembler_handle_t *handle);

@@ -140,40 +140,37 @@ static void send_samples(uint16_t *samples, size_t sample_count)
 
 static int make_frame_bits(bool *bits, int max_bits)
 {
-    uint8_t frame[1024];
-    frame[0] = 0xAB;
-    frame[1] = 0xBA;
+    uint8_t frame[16 + 1 + 7 + 32];
+    for (int i = 0; i < 16; i++)
+    {
+        frame[i] = 0xAA; // 128-bit timing preamble
+    }
+    frame[16] = 0x7E; // APRS/HDLC sync flag
+
     uint8_t header[7] = {0x01, 0x02, 0x03, 0x11, 32, 0, 0};
     uint32_t state = 987654321u;
     for (int i = 0; i < 32; i++)
     {
         state = state * 1664525u + 1013904223u;
-        frame[9 + i] = (uint8_t)(state >> 16);
+        frame[24 + i] = (uint8_t)(state >> 16);
     }
 
     uint16_t crc = 0;
     crc += header[0] + header[1] + header[2] + header[3] + header[4];
     for (int i = 0; i < 32; i++)
     {
-        crc += frame[9 + i];
+        crc += frame[24 + i];
     }
     header[5] = (uint8_t)(crc >> 8);
     header[6] = (uint8_t)(crc & 0xFF);
     for (int i = 0; i < 7; i++)
     {
-        frame[2 + i] = header[i];
+        frame[17 + i] = header[i];
     }
 
     bool raw[20000];
     int nraw = 0;
-    for (int b = 0; b < 2; b++)
-    {
-        for (int bit = 7; bit >= 0; bit--)
-        {
-            raw[nraw++] = (frame[b] >> bit) & 1;
-        }
-    }
-    for (int b = 2; b < 9 + 32; b++)
+    for (int b = 0; b < 17; b++)
     {
         for (int bit = 7; bit >= 0; bit--)
         {
@@ -182,12 +179,15 @@ static int make_frame_bits(bool *bits, int max_bits)
     }
 
     int n = 0;
-    for (int i = 0; i < 16; i++)
+    const int preamble_and_sync_bits = 16 * 8 + 8;
+    for (int i = 0; i < preamble_and_sync_bits; i++)
     {
         bits[n++] = raw[i];
     }
+
+    // Bit-stuff only the packet that follows the sync flag.
     int run = 0;
-    for (int i = 16; i < nraw; i++)
+    for (int i = preamble_and_sync_bits; i < nraw; i++)
     {
         bits[n++] = raw[i];
         if (raw[i])
@@ -284,12 +284,13 @@ void test_correlator_1200(void)
     }
 
     int preamble_index = -1;
-    for (int i = 0; i + 15 < nrecv; i++)
+    const int preamble_bits = 128;
+    for (int i = 0; i + preamble_bits <= nrecv; i++)
     {
         bool match = true;
-        for (int j = 0; j < 16; j++)
+        for (int j = 0; j < preamble_bits; j++)
         {
-            if (received[i + j] != ((0xABBA >> (15 - j)) & 1))
+            if (received[i + j] != ((j & 1) == 0))
             {
                 match = false;
                 break;

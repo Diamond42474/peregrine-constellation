@@ -124,15 +124,11 @@ int modem_send_packet(modem_handle_t *handle, const packet_t *packet)
         }
     }
 
-    uint8_t sync_word[2] = {pconfigPREAMBLE_BYTE_1, pconfigPREAMBLE_BYTE_2};
-    if (circular_buffer_push(&handle->tx_buffer, &sync_word[0]) != 0)
+    // APRS-style HDLC flag: 0x7E, sent un-stuffed as the frame delimiter.
+    uint8_t sync_byte = pconfigSYNC_BYTE;
+    if (circular_buffer_push(&handle->tx_buffer, &sync_byte) != 0)
     {
-        LOG_ERROR("Failed to push sync word byte 1 to tx buffer");
-        return -1;
-    }
-    if (circular_buffer_push(&handle->tx_buffer, &sync_word[1]) != 0)
-    {
-        LOG_ERROR("Failed to push sync word byte 2 to tx buffer");
+        LOG_ERROR("Failed to push sync byte to tx buffer");
         return -1;
     }
 
@@ -282,7 +278,7 @@ static int _init_decoder(modem_handle_t *handle)
         LOG_ERROR("Failed to init byte assembler");
         return -1;
     }
-    if (byte_assembler_set_preamble(&handle->byte_assembler, pconfigPREAMBLE_BYTE_1 << 8 | pconfigPREAMBLE_BYTE_2))
+    if (byte_assembler_set_preamble(&handle->byte_assembler, pconfigSYNC_BYTE))
     {
         LOG_ERROR("Failed to set byte assembler preamble");
         return -1;
@@ -355,11 +351,11 @@ int _handle_tx(modem_handle_t *handle)
     case MODEM_STATE_TX_SYNC:
         bit_unpacker_pop(&handle->bit_unpacker, &handle->tx_buffer, &bit);
         handle->preamble_sent++;
-        if (handle->preamble_sent >= sizeof(uint16_t) * 8) // 16-bit sync word
+        if (handle->preamble_sent >= pconfigSYNC_BITS) // 8-bit 0x7E flag
         {
             // The sync word is not bit-stuffed.  Seed the stuffer with its
             // final bit so the packet's first run is counted correctly.
-            handle->bit_stuffer.last_bit = (pconfigPREAMBLE_BYTE_2 & 1) != 0;
+            handle->bit_stuffer.last_bit = (pconfigSYNC_BYTE & 1) != 0;
             handle->bit_stuffer.consecutive_count = 1;
             handle->bit_stuffer.initialized = true;
             handle->state = MODEM_STATE_TX_PACKET;

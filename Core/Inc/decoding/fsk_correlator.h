@@ -14,14 +14,15 @@
  * which needs time to settle inside a short 1200-baud symbol.  This correlator
  * instead integrates both tones over an entire symbol and compares the two
  * correlation powers.  It also finds the symbol-grid phase by matching the
- * 0xABBA preamble, so the start of the capture does not have to be symbol
- * aligned.
+ * 128-bit 0xAA timing preamble, so the start of the capture does not have to
+ * be symbol aligned.  The frame sync word (0x7E) is handled by the byte
+ * assembler, not the bit decoder.
  *
  * The mode is selected with pconfigDECODER_MODE.  Keep the old envelope path
  * as the default for 500 baud until a 1200-baud build has been validated.
  */
 
-#define FSK_CORR_SEARCH_SYMBOLS 32
+#define FSK_CORR_SEARCH_SYMBOLS 160
 #define FSK_CORR_ENERGY_WINDOW 64
 #define FSK_CORR_ENERGY_THRESHOLD 0.02f
 
