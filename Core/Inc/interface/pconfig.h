@@ -17,10 +17,15 @@
 #define pconfigTTL 10 // Default Time To Live for packets, can be adjusted based on network size and requirements
 
 // Default Encoder/Decoder Configurations
+#ifndef pconfigBAUD_RATE
+#define pconfigBAUD_RATE (500)
+#endif
 #define pconfigPREAMBLE_BYTE_1 0xAB
 #define pconfigPREAMBLE_BYTE_2 0xBA
 
-#define pconfigBAUD_RATE (500)
+#ifndef pconfigDECODER_MODE
+#define pconfigDECODER_MODE (pconfigBAUD_RATE >= 1200 ? 1 : 0)
+#endif
 #define pconfigMODEM_FREQ_0 (1200)
 #define pconfigMODEM_FREQ_1 (2200)
 

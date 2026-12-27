@@ -12,6 +12,7 @@ set(MOCK_SOURCES
 
 set(UNIT_SOURCES
     ${PROJECT_SOURCE_DIR}/Core/Src/decoding/fsk_decoder.c
+    ${PROJECT_SOURCE_DIR}/Core/Src/decoding/fsk_correlator.c
     ${PROJECT_SOURCE_DIR}/Core/Src/dsp/filters.c
     
     ${PROJECT_SOURCE_DIR}/Core/Src/utils/circular_buffer.c

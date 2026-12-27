@@ -19,6 +19,79 @@ static int _update_symbol_timing(fsk_decoder_handle_t *handle, decoder_handle_t 
 static int _process_sample(uint16_t sample, fsk_decoder_handle_t *handle, decoder_handle_t *ctx);
 static int _process_afsk_samples(fsk_decoder_handle_t *handle, decoder_handle_t *ctx);
 
+static int fsk_corr_decoder_bit(void *user, bool bit)
+{
+    fsk_decoder_handle_t *handle = (fsk_decoder_handle_t *)user;
+    if (!handle || !handle->decoder_ctx)
+    {
+        LOG_ERROR("FSK correlator has no decoder context");
+        return -1;
+    }
+    return decoder_process_bit(handle->decoder_ctx, bit);
+}
+
+static int fsk_decoder_ensure_correlator(fsk_decoder_handle_t *handle)
+{
+    if (handle->mode != FSK_DECODER_MODE_CORRELATOR)
+    {
+        return 0;
+    }
+
+    if (handle->correlator.initialized && !handle->correlator_dirty)
+    {
+        return 0;
+    }
+
+    if (handle->configs.symbol_sample_size <= 0 ||
+        handle->configs.sample_rate <= 0 ||
+        handle->configs.freq_0 <= 0.0f ||
+        handle->configs.freq_1 <= 0.0f)
+    {
+        // The application has not finished configuring the decoder yet.
+        return 0;
+    }
+
+    if (fsk_correlator_init(&handle->correlator,
+                            handle->configs.sample_rate,
+                            handle->configs.symbol_sample_size,
+                            handle->configs.freq_0,
+                            handle->configs.freq_1,
+                            handle->configs.power_threshold,
+                            fsk_corr_decoder_bit,
+                            handle) != 0)
+    {
+        LOG_ERROR("Failed to initialize full-symbol FSK correlator");
+        return -1;
+    }
+
+    handle->correlator_dirty = false;
+    return 0;
+}
+
+static int _process_correlator_samples(fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
+{
+    size_t processed = 0;
+
+    while (!circular_buffer_is_empty(&ctx->input_buffer) &&
+           processed < pconfigDECODER_MAX_SAMPLES_PER_TASK)
+    {
+        uint16_t sample;
+        if (circular_buffer_pop(&ctx->input_buffer, &sample) != 0)
+        {
+            LOG_ERROR("Failed to pop sample from input buffer");
+            return -1;
+        }
+        if (fsk_correlator_process(&handle->correlator, sample) != 0)
+        {
+            LOG_ERROR("Failed to process sample with FSK correlator");
+            return -1;
+        }
+        processed++;
+    }
+
+    return 0;
+}
+
 /**
  * @brief Initializes the FSK decoder handle with default values.
  *
@@ -38,6 +111,9 @@ int fsk_decoder_init(fsk_decoder_handle_t *handle)
 
     memset(handle, 0, sizeof(*handle));
     handle->configs.buffer_symbol_count = 1; // Default to no oversampling
+    handle->mode = pconfigDECODER_MODE;
+    handle->correlator_dirty = (handle->mode == FSK_DECODER_MODE_CORRELATOR);
+    handle->decoder_ctx = NULL;
     handle->signal_detected = false;
     handle->edge_detected = false;
     handle->state = FSK_DECODER_STATE_INITIALIZING;
@@ -75,6 +151,29 @@ failed:
     return ret;
 }
 
+int fsk_decoder_set_mode(fsk_decoder_handle_t *handle, int mode)
+{
+    if (!handle)
+    {
+        LOG_ERROR("FSK decoder handle is NULL");
+        return -1;
+    }
+
+    if (mode != FSK_DECODER_MODE_ENVELOPE && mode != FSK_DECODER_MODE_CORRELATOR)
+    {
+        LOG_ERROR("Invalid FSK decoder mode: %d", mode);
+        return -1;
+    }
+
+    handle->mode = mode;
+    if (mode == FSK_DECODER_MODE_CORRELATOR)
+    {
+        handle->correlator_dirty = true;
+    }
+
+    return 0;
+}
+
 /**
  * @brief Sets the symbol sample size and buffer symbol count for the FSK decoder.
  *
@@ -109,6 +208,10 @@ int fsk_decoder_set_symbol_sample_size(fsk_decoder_handle_t *handle, size_t _sym
 
     handle->configs.symbol_sample_size = _symbol_sample_size;
     handle->configs.buffer_symbol_count = _buffer_symbol_count;
+    if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
+    {
+        handle->correlator_dirty = true;
+    }
 
     return 0;
 }
@@ -136,6 +239,10 @@ int fsk_decoder_set_sample_rate(fsk_decoder_handle_t *handle, int sample_rate)
     }
 
     handle->configs.sample_rate = sample_rate;
+    if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
+    {
+        handle->correlator_dirty = true;
+    }
 
     return 0;
 }
@@ -176,6 +283,10 @@ int fsk_decoder_set_frequencies(fsk_decoder_handle_t *handle, float _freq_0, flo
 
     handle->configs.freq_0 = _freq_0;
     handle->configs.freq_1 = _freq_1;
+    if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
+    {
+        handle->correlator_dirty = true;
+    }
 
 failed:
     return ret;
@@ -211,6 +322,10 @@ int fsk_decoder_set_power_threshold(fsk_decoder_handle_t *handle, float _thresho
     }
 
     handle->configs.power_threshold = _threshold;
+    if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
+    {
+        handle->correlator_dirty = true;
+    }
 
 failed:
     return ret;
@@ -234,6 +349,22 @@ int fsk_decoder_task(fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
         return -1;
     }
 
+    handle->decoder_ctx = ctx;
+
+    if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
+    {
+        if (fsk_decoder_ensure_correlator(handle) != 0)
+        {
+            return -1;
+        }
+        if (!handle->correlator.initialized)
+        {
+            // Configuration is still arriving; keep the samples buffered.
+            handle->state = FSK_DECODER_STATE_IDLE;
+            return 0;
+        }
+    }
+
     switch (handle->state)
     {
     case FSK_DECODER_STATE_UNINITIALIZED:
@@ -241,6 +372,11 @@ int fsk_decoder_task(fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
         ret = -1;
         break;
     case FSK_DECODER_STATE_INITIALIZING:
+        if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
+        {
+            handle->state = FSK_DECODER_STATE_IDLE;
+            break;
+        }
         handle->state = FSK_DECODER_STATE_IDLE;
         float gap = pconfigFSK_FILTER_GAP_HZ;
         init_bandpass_4th(handle->configs.freq_0 - gap, handle->configs.freq_0 + gap, handle->configs.sample_rate, &handle->bp1200_1, &handle->bp1200_2);
@@ -270,7 +406,18 @@ int fsk_decoder_task(fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
             handle->state = FSK_DECODER_STATE_IDLE;
             break;
         }
-        _process_afsk_samples(handle, ctx);
+        if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
+        {
+            if (_process_correlator_samples(handle, ctx) != 0)
+            {
+                ret = -1;
+                break;
+            }
+        }
+        else
+        {
+            _process_afsk_samples(handle, ctx);
+        }
         break;
     }
     default:
@@ -300,6 +447,11 @@ bool fsk_decoder_signal_detected(fsk_decoder_handle_t *handle)
     {
         LOG_ERROR("FSK decoder handle is NULL");
         return false;
+    }
+
+    if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
+    {
+        return fsk_correlator_signal_detected(&handle->correlator);
     }
 
     return handle->signal_detected;

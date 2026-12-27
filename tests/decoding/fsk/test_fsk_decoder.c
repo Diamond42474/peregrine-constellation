@@ -130,11 +130,188 @@ void send_silence(int sample_count)
     }
 }
 
-void send_samples(uint16_t *samples, size_t sample_count)
+static void send_samples(uint16_t *samples, size_t sample_count)
 {
     for (size_t i = 0; i < sample_count; i++)
     {
         circular_buffer_push(&decoder_handle.input_buffer, &samples[i]);
+    }
+}
+
+static int make_frame_bits(bool *bits, int max_bits)
+{
+    uint8_t frame[1024];
+    frame[0] = 0xAB;
+    frame[1] = 0xBA;
+    uint8_t header[7] = {0x01, 0x02, 0x03, 0x11, 32, 0, 0};
+    uint32_t state = 987654321u;
+    for (int i = 0; i < 32; i++)
+    {
+        state = state * 1664525u + 1013904223u;
+        frame[9 + i] = (uint8_t)(state >> 16);
+    }
+
+    uint16_t crc = 0;
+    crc += header[0] + header[1] + header[2] + header[3] + header[4];
+    for (int i = 0; i < 32; i++)
+    {
+        crc += frame[9 + i];
+    }
+    header[5] = (uint8_t)(crc >> 8);
+    header[6] = (uint8_t)(crc & 0xFF);
+    for (int i = 0; i < 7; i++)
+    {
+        frame[2 + i] = header[i];
+    }
+
+    bool raw[20000];
+    int nraw = 0;
+    for (int b = 0; b < 2; b++)
+    {
+        for (int bit = 7; bit >= 0; bit--)
+        {
+            raw[nraw++] = (frame[b] >> bit) & 1;
+        }
+    }
+    for (int b = 2; b < 9 + 32; b++)
+    {
+        for (int bit = 7; bit >= 0; bit--)
+        {
+            raw[nraw++] = (frame[b] >> bit) & 1;
+        }
+    }
+
+    int n = 0;
+    for (int i = 0; i < 16; i++)
+    {
+        bits[n++] = raw[i];
+    }
+    int run = 0;
+    for (int i = 16; i < nraw; i++)
+    {
+        bits[n++] = raw[i];
+        if (raw[i])
+        {
+            if (++run == 5)
+            {
+                bits[n++] = false;
+                run = 0;
+            }
+        }
+        else
+        {
+            run = 0;
+        }
+    }
+    return n;
+}
+
+static void process(void);
+
+static void init_correlator_1200(void)
+{
+    TEST_ASSERT_TRUE(fsk_decoder_init(&handle) == 0);
+    TEST_ASSERT_TRUE(fsk_decoder_set_mode(&handle, FSK_DECODER_MODE_CORRELATOR) == 0);
+    TEST_ASSERT_TRUE(fsk_decoder_set_frequencies(&handle, 1200.0f, 2200.0f) == 0);
+    TEST_ASSERT_TRUE(fsk_decoder_set_power_threshold(&handle, 0.10f) == 0);
+    TEST_ASSERT_TRUE(fsk_decoder_set_sample_rate(&handle, 48000) == 0);
+    TEST_ASSERT_TRUE(fsk_decoder_set_symbol_sample_size(&handle, 40, 32) == 0);
+    process(); // Initialize the correlator and consume any buffered setup.
+}
+
+static void send_1200_signal(const bool *tx, int ntx)
+{
+    const int prefix_samples = 24000; // 0.5 s of leading silence
+    const int tail_samples = 4800;
+    const int sps = 40;
+    const int sample_rate = 48000;
+    static uint16_t signal[50000];
+    int signal_len = prefix_samples + ntx * sps + tail_samples;
+
+    double phase = 0.0;
+    for (int i = 0; i < signal_len; i++)
+    {
+        if (i < prefix_samples)
+        {
+            signal[i] = 2048;
+            continue;
+        }
+
+        int symbol = (i - prefix_samples) / sps;
+        if (symbol >= ntx)
+        {
+            symbol = ntx - 1;
+        }
+        float frequency = tx[symbol] ? 2200.0f : 1200.0f;
+        phase += 2.0 * M_PI * (double)frequency / sample_rate;
+        float value = 2047.0f * sinf(phase);
+        int sample = (int)(2048.0f + value);
+        if (sample < 0) sample = 0;
+        if (sample > 4095) sample = 4095;
+        signal[i] = (uint16_t)sample;
+    }
+
+    const int chunk = 2048;
+    for (int offset = 0; offset < signal_len; offset += chunk)
+    {
+        int count = signal_len - offset;
+        if (count > chunk) count = chunk;
+        for (int i = 0; i < count; i++)
+        {
+            circular_buffer_push(&decoder_handle.input_buffer, &signal[offset + i]);
+        }
+        process();
+    }
+}
+
+void test_correlator_1200(void)
+{
+    LOG_INFO("===== FULL-SYMBOL CORRELATOR 1200 =====");
+    init_correlator_1200();
+
+    bool tx[20000];
+    int ntx = make_frame_bits(tx, sizeof(tx) / sizeof(tx[0]));
+    TEST_ASSERT_TRUE(ntx > 0);
+
+    send_1200_signal(tx, ntx);
+
+    bool received[4096];
+    int nrecv = 0;
+    bool bit = false;
+    while (circular_buffer_pop(&bit_circular_buffer, &bit) == 0 && nrecv < (int)(sizeof(received) / sizeof(received[0])))
+    {
+        received[nrecv++] = bit;
+    }
+
+    int preamble_index = -1;
+    for (int i = 0; i + 15 < nrecv; i++)
+    {
+        bool match = true;
+        for (int j = 0; j < 16; j++)
+        {
+            if (received[i + j] != ((0xABBA >> (15 - j)) & 1))
+            {
+                match = false;
+                break;
+            }
+        }
+        if (match)
+        {
+            preamble_index = i;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(preamble_index >= 0, "Preamble not found in correlator output");
+
+    TEST_ASSERT_TRUE_MESSAGE(nrecv >= preamble_index + ntx, "Correlator output is shorter than the frame");
+    for (int i = 0; i < ntx; i++)
+    {
+        if (received[preamble_index + i] != tx[i])
+        {
+            LOG_INFO("Correlator mismatch at frame bit %d: got %d expected %d", i, received[preamble_index + i], tx[i]);
+            LOG_INFO("Preamble index %d, received %d, tx %d", preamble_index, nrecv, ntx);
+            TEST_FAIL_MESSAGE("Correlator frame bit mismatch");
+        }
     }
 }
 
@@ -386,6 +563,7 @@ int main(void)
     RUN_TEST(timing_recovery);
     RUN_TEST(auto_timing_recovery);
     RUN_TEST(test_baud32);
+    RUN_TEST(test_correlator_1200);
 
     return UNITY_END();
 }

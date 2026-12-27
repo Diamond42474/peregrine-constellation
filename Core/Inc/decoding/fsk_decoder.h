@@ -6,7 +6,14 @@
 #include <stdbool.h>
 #include "utils/circular_buffer.h"
 #include "decoding/decoder.h"
+#include "decoding/fsk_correlator.h"
 #include "dsp/filters.h"
+
+typedef enum
+{
+    FSK_DECODER_MODE_ENVELOPE = 0,
+    FSK_DECODER_MODE_CORRELATOR = 1,
+} fsk_decoder_mode_t;
 
 typedef struct fsk_decoder_handle
 {
@@ -19,6 +26,11 @@ typedef struct fsk_decoder_handle
         float freq_0;               // Frequency representing bit 0
         float freq_1;               // Frequency representing bit 1
     } configs;
+
+    int mode;
+    bool correlator_dirty;
+    fsk_correlator_t correlator;
+    decoder_handle_t *decoder_ctx;
 
     bool signal_detected;
     bool edge_detected;
@@ -41,6 +53,7 @@ typedef struct fsk_decoder_handle
 int fsk_decoder_init(fsk_decoder_handle_t *handle);
 int fsk_decoder_deinit(fsk_decoder_handle_t *handle);
 
+int fsk_decoder_set_mode(fsk_decoder_handle_t *handle, int mode);
 int fsk_decoder_set_symbol_sample_size(fsk_decoder_handle_t *handle, size_t _symbol_sample_size, size_t _buffer_symbol_count);
 int fsk_decoder_set_sample_rate(fsk_decoder_handle_t *handle, int sample_rate);
 int fsk_decoder_set_frequencies(fsk_decoder_handle_t *handle, float freq_0, float freq_1);
