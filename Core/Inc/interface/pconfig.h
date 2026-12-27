@@ -23,6 +23,12 @@
 #define pconfigPREAMBLE_BYTE_1 0xAB
 #define pconfigPREAMBLE_BYTE_2 0xBA
 
+// Timing preamble before the sync word: alternating 1s/0s.  It is sent
+// un-stuffed and exists only for carrier/symbol timing at the receiver.
+#define pconfigTX_PREAMBLE_BITS 32
+#define pconfigTX_PREAMBLE_BYTES (pconfigTX_PREAMBLE_BITS / 8)
+#define pconfigTX_PREAMBLE_VALUE 0xAA
+
 #ifndef pconfigDECODER_MODE
 #define pconfigDECODER_MODE (pconfigBAUD_RATE >= 1200 ? 1 : 0)
 #endif
