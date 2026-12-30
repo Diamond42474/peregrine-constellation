@@ -1,108 +1,53 @@
+/**
+ * @file fsk_decoder.c
+ *
+ * Non-coherent AFSK demodulator:
+ *   difference filter -> sliding one-symbol correlator per tone
+ *   -> bit clock steered by tone changes -> squelch -> decoder_process_bit()
+ *
+ * The per-sample path is integer only. Float is used once per symbol (squelch)
+ * and once per sample to compare the two tone energies (single precision FPU).
+ * It knows nothing about preambles, sync words or packets.
+ */
 #include "decoding/fsk_decoder.h"
 
-#include <stdbool.h>
-#include <stdlib.h>
-#include <string.h>
 #include <math.h>
+#include <string.h>
 
-#include "interface/pconfig.h"
-#include "utils/goertzel.h"
 #include "c-logger.h"
-#include "utils/circular_buffer.h"
-#include "dsp/filters.h"
 #include "interface/debug.h"
+#include "interface/pconfig.h"
 
-static int _process_samples(fsk_decoder_handle_t *handle, decoder_handle_t *ctx);
-static size_t _calculate_window_offset(fsk_decoder_handle_t *handle, decoder_handle_t *ctx);
-static float _calculate_quality(fsk_decoder_handle_t *handle, decoder_handle_t *ctx);
-static int _update_symbol_timing(fsk_decoder_handle_t *handle, decoder_handle_t *ctx);
+#define SINE_BITS (10)
+#define SINE_SIZE (1 << SINE_BITS)
+#define SINE_AMPLITUDE (2047) // 12-bit sample * this * 256 samples fits int32
+
+#define CLOCK_GAIN_SHIFT (3)     // Correct 1/8 of the timing error per tone change
+#define CLOCK_HALF (0x80000000u) // Tone changes belong half way through the clock
+
+// Squelch. It opens when tone changes arrive on a steady bit clock and the
+// window holds some tone energy. Timing errors are in clock units.
+#ifndef SQUELCH_OPEN_ERROR
+#define SQUELCH_OPEN_ERROR (687194767u) // average error below 0.16 symbol
+#endif
+#ifndef SQUELCH_CLOSE_ERROR
+#define SQUELCH_CLOSE_ERROR (858993459u) // average error above 0.20 symbol
+#endif
+#define SQUELCH_ERROR_SHIFT (3)       // Averaged over about 8 tone changes
+#define SQUELCH_NO_SIGNAL (1u << 30)  // 0.25 symbol: what random timing gives
+#define SQUELCH_HANG_SYMBOLS (2)      // Weak symbols in a row before closing
+
+static int16_t sine_table[SINE_SIZE];
+static bool sine_ready = false;
+
+static void _build_sine_table(void);
+static int _configure(fsk_decoder_handle_t *handle);
 static int _process_sample(uint16_t sample, fsk_decoder_handle_t *handle, decoder_handle_t *ctx);
 static int _process_afsk_samples(fsk_decoder_handle_t *handle, decoder_handle_t *ctx);
+static void _reconfigure_on_next_task(fsk_decoder_handle_t *handle);
 
-static int fsk_corr_decoder_bit(void *user, bool bit)
-{
-    fsk_decoder_handle_t *handle = (fsk_decoder_handle_t *)user;
-    if (!handle || !handle->decoder_ctx)
-    {
-        LOG_ERROR("FSK correlator has no decoder context");
-        return -1;
-    }
-    return decoder_process_bit(handle->decoder_ctx, bit);
-}
-
-static int fsk_decoder_ensure_correlator(fsk_decoder_handle_t *handle)
-{
-    if (handle->mode != FSK_DECODER_MODE_CORRELATOR)
-    {
-        return 0;
-    }
-
-    if (handle->correlator.initialized && !handle->correlator_dirty)
-    {
-        return 0;
-    }
-
-    if (handle->configs.symbol_sample_size <= 0 ||
-        handle->configs.sample_rate <= 0 ||
-        handle->configs.freq_0 <= 0.0f ||
-        handle->configs.freq_1 <= 0.0f)
-    {
-        // The application has not finished configuring the decoder yet.
-        return 0;
-    }
-
-    if (fsk_correlator_init(&handle->correlator,
-                            handle->configs.sample_rate,
-                            handle->configs.symbol_sample_size,
-                            handle->configs.freq_0,
-                            handle->configs.freq_1,
-                            handle->configs.power_threshold,
-                            fsk_corr_decoder_bit,
-                            handle) != 0)
-    {
-        LOG_ERROR("Failed to initialize full-symbol FSK correlator");
-        return -1;
-    }
-
-    handle->correlator_dirty = false;
-    return 0;
-}
-
-static int _process_correlator_samples(fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
-{
-    size_t processed = 0;
-
-    while (!circular_buffer_is_empty(&ctx->input_buffer) &&
-           processed < pconfigDECODER_MAX_SAMPLES_PER_TASK)
-    {
-        uint16_t sample;
-        if (circular_buffer_pop(&ctx->input_buffer, &sample) != 0)
-        {
-            LOG_ERROR("Failed to pop sample from input buffer");
-            return -1;
-        }
-        if (fsk_correlator_process(&handle->correlator, sample) != 0)
-        {
-            LOG_ERROR("Failed to process sample with FSK correlator");
-            return -1;
-        }
-        processed++;
-    }
-
-    return 0;
-}
-
-/**
- * @brief Initializes the FSK decoder handle with default values.
- *
- * @param handle Pointer to the FSK decoder handle to initialize.
- *
- * @return error code: 0 = success, -1 = failure
- */
 int fsk_decoder_init(fsk_decoder_handle_t *handle)
 {
-    int ret = 0;
-
     if (!handle)
     {
         LOG_ERROR("FSK decoder handle is NULL");
@@ -110,82 +55,26 @@ int fsk_decoder_init(fsk_decoder_handle_t *handle)
     }
 
     memset(handle, 0, sizeof(*handle));
-    handle->configs.buffer_symbol_count = 1; // Default to no oversampling
-    handle->mode = pconfigDECODER_MODE;
-    handle->correlator_dirty = (handle->mode == FSK_DECODER_MODE_CORRELATOR);
-    handle->decoder_ctx = NULL;
-    handle->signal_detected = false;
-    handle->edge_detected = false;
+    handle->configs.buffer_symbol_count = 1;
     handle->state = FSK_DECODER_STATE_INITIALIZING;
-
-failed:
-    return ret;
-}
-
-/**
- * @brief Deinitializes the FSK decoder handle, freeing any resources if necessary.
- *
- * @param handle Pointer to the FSK decoder handle to deinitialize.
- *
- * @return error code: 0 = success, -1 = failure
- */
-int fsk_decoder_deinit(fsk_decoder_handle_t *handle)
-{
-    int ret = 0;
-
-    if (!handle)
-    {
-        LOG_ERROR("FSK decoder handle is NULL");
-        return -1;
-    }
-
-    if (handle->state == FSK_DECODER_STATE_UNINITIALIZED)
-    {
-        LOG_WARN("FSK decoder is already uninitialized");
-        return 0;
-    }
-
-    handle->state = FSK_DECODER_STATE_UNINITIALIZED;
-
-failed:
-    return ret;
-}
-
-int fsk_decoder_set_mode(fsk_decoder_handle_t *handle, int mode)
-{
-    if (!handle)
-    {
-        LOG_ERROR("FSK decoder handle is NULL");
-        return -1;
-    }
-
-    if (mode != FSK_DECODER_MODE_ENVELOPE && mode != FSK_DECODER_MODE_CORRELATOR)
-    {
-        LOG_ERROR("Invalid FSK decoder mode: %d", mode);
-        return -1;
-    }
-
-    handle->mode = mode;
-    if (mode == FSK_DECODER_MODE_CORRELATOR)
-    {
-        handle->correlator_dirty = true;
-    }
 
     return 0;
 }
 
-/**
- * @brief Sets the symbol sample size and buffer symbol count for the FSK decoder.
- *
- * @note Having multiple symbols buffered can help with timing recovery and improve decoding performance,
- *       but it also increases latency and memory usage.
- *
- * @param handle Pointer to the FSK decoder handle.
- * @param _symbol_sample_size The number of ADC samples that correspond to one symbol (must be greater than 0).
- * @param _buffer_symbol_count The number of symbols to buffer for processing (must be greater than 0).
- *
- * @return error code: 0 = success, -1 = failure
- */
+int fsk_decoder_deinit(fsk_decoder_handle_t *handle)
+{
+    if (!handle)
+    {
+        LOG_ERROR("FSK decoder handle is NULL");
+        return -1;
+    }
+
+    handle->signal_detected = false;
+    handle->state = FSK_DECODER_STATE_UNINITIALIZED;
+
+    return 0;
+}
+
 int fsk_decoder_set_symbol_sample_size(fsk_decoder_handle_t *handle, size_t _symbol_sample_size, size_t _buffer_symbol_count)
 {
     if (!handle)
@@ -194,9 +83,9 @@ int fsk_decoder_set_symbol_sample_size(fsk_decoder_handle_t *handle, size_t _sym
         return -1;
     }
 
-    if (_symbol_sample_size == 0)
+    if (_symbol_sample_size < 2 || _symbol_sample_size > FSK_DECODER_MAX_SYMBOL_SAMPLES)
     {
-        LOG_ERROR("Symbol sample size must be greater than 0");
+        LOG_ERROR("Symbol sample size must be 2..%d", FSK_DECODER_MAX_SYMBOL_SAMPLES);
         return -1;
     }
 
@@ -206,192 +95,85 @@ int fsk_decoder_set_symbol_sample_size(fsk_decoder_handle_t *handle, size_t _sym
         return -1;
     }
 
-    handle->configs.symbol_sample_size = _symbol_sample_size;
-    handle->configs.buffer_symbol_count = _buffer_symbol_count;
-    if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
-    {
-        handle->correlator_dirty = true;
-    }
+    handle->configs.symbol_sample_size = (int)_symbol_sample_size;
+    handle->configs.buffer_symbol_count = (int)_buffer_symbol_count;
+    _reconfigure_on_next_task(handle);
 
     return 0;
 }
 
-/**
- * @brief Sets the sample rate used for frequency calculations
- *
- * @param handle Pointer to the FSK decoder handle.
- * @param sample_rate The sample rate of the ADC in Hz (must be greater than 0).
- *
- * @return error code: 0 = success, -1 = failure
- */
 int fsk_decoder_set_sample_rate(fsk_decoder_handle_t *handle, int sample_rate)
 {
-    if (!handle)
+    if (!handle || sample_rate <= 0)
     {
-        LOG_ERROR("FSK decoder handle is NULL");
-        return -1;
-    }
-
-    if (sample_rate <= 0)
-    {
-        LOG_ERROR("Sample rate must be greater than 0");
+        LOG_ERROR("Invalid handle or sample rate");
         return -1;
     }
 
     handle->configs.sample_rate = sample_rate;
-    if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
-    {
-        handle->correlator_dirty = true;
-    }
+    _reconfigure_on_next_task(handle);
 
     return 0;
 }
 
-/**
- * @brief Sets the frequencies representing bit 0 and bit 1 for the FSK decoder.
- *
- * @param handle Pointer to the FSK decoder handle.
- * @param _freq_0 The frequency representing bit 0 in Hz.
- * @param _freq_1 The frequency representing bit 1 in Hz.
- *
- * @return error code: 0 = success, -1 = failure
- */
-int fsk_decoder_set_frequencies(fsk_decoder_handle_t *handle, float _freq_0, float _freq_1)
+int fsk_decoder_set_frequencies(fsk_decoder_handle_t *handle, float freq_0, float freq_1)
 {
-    int ret = 0;
-
-    if (!handle)
+    if (!handle || freq_0 <= 0 || freq_1 <= 0 || freq_0 == freq_1)
     {
-        LOG_ERROR("FSK decoder handle is NULL");
-        ret = -1;
-        goto failed;
+        LOG_ERROR("Invalid handle or frequencies");
+        return -1;
     }
 
-    if (_freq_0 <= 0 || _freq_1 <= 0)
-    {
-        LOG_ERROR("Invalid frequencies: freq_0 = %f, freq_1 = %f", _freq_0, _freq_1);
-        ret = -1;
-        goto failed;
-    }
+    handle->configs.freq_0 = freq_0;
+    handle->configs.freq_1 = freq_1;
+    _reconfigure_on_next_task(handle);
 
-    if (_freq_0 == _freq_1)
-    {
-        LOG_ERROR("Frequencies must be different: freq_0 = %f, freq_1 = %f", _freq_0, _freq_1);
-        ret = -1;
-        goto failed;
-    }
-
-    handle->configs.freq_0 = _freq_0;
-    handle->configs.freq_1 = _freq_1;
-    if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
-    {
-        handle->correlator_dirty = true;
-    }
-
-failed:
-    return ret;
+    return 0;
 }
 
-/**
- * @brief Sets the power threshold for detecting bits in the FSK decoder.
- *
- * @note The FSK decoder uses the Goertzel algorithm to compute the power at a specifc frequency.
- *       If the power at both frequencies is below this threshold, the decoder will consider it as no signal.
- *
- * @param handle Pointer to the FSK decoder handle.
- * @param _threshold The power threshold for detecting bits (must be greater than 0).
- *
- * @return error code: 0 = success, -1 = failure
- */
 int fsk_decoder_set_power_threshold(fsk_decoder_handle_t *handle, float _threshold)
 {
-    int ret = 0;
-
-    if (!handle)
+    if (!handle || _threshold <= 0.0f || _threshold >= 1.0f)
     {
-        LOG_ERROR("FSK decoder handle is NULL");
-        ret = -1;
-        goto failed;
-    }
-
-    if (_threshold <= 0)
-    {
-        LOG_ERROR("Invalid power threshold: %f", _threshold);
-        ret = -1;
-        goto failed;
+        LOG_ERROR("Squelch threshold must be between 0 and 1");
+        return -1;
     }
 
     handle->configs.power_threshold = _threshold;
-    if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
-    {
-        handle->correlator_dirty = true;
-    }
 
-failed:
-    return ret;
+    return 0;
 }
 
-/**
- * @brief Main task function for the FSK decoder. This should be called periodically to process incoming samples and decode bits.
- *
- * @param handle Pointer to the FSK decoder handle.
- * @param ctx Pointer to the main decoder context, which contains the input sample buffer and output bit buffer.
- *
- * @return error code: 0 = success, -1 = failure
- */
-int fsk_decoder_task(fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
+int fsk_decoder_reset_symbol_timing(fsk_decoder_handle_t *handle)
 {
-    int ret = 0;
-
     if (!handle)
     {
         LOG_ERROR("FSK decoder handle is NULL");
         return -1;
     }
 
-    handle->decoder_ctx = ctx;
+    handle->clock = 0;
+    handle->last_bit = false;
 
-    if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
+    return 0;
+}
+
+int fsk_decoder_task(fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
+{
+    if (!handle || !ctx)
     {
-        if (fsk_decoder_ensure_correlator(handle) != 0)
-        {
-            return -1;
-        }
-        if (!handle->correlator.initialized)
-        {
-            // Configuration is still arriving; keep the samples buffered.
-            handle->state = FSK_DECODER_STATE_IDLE;
-            return 0;
-        }
+        LOG_ERROR("FSK decoder handle or context is NULL");
+        return -1;
     }
 
     switch (handle->state)
     {
-    case FSK_DECODER_STATE_UNINITIALIZED:
-        LOG_ERROR("FSK decoder is uninitialized");
-        ret = -1;
-        break;
     case FSK_DECODER_STATE_INITIALIZING:
-        if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
+        if (_configure(handle))
         {
-            handle->state = FSK_DECODER_STATE_IDLE;
-            break;
+            return -1;
         }
         handle->state = FSK_DECODER_STATE_IDLE;
-        float gap = pconfigFSK_FILTER_GAP_HZ;
-        init_bandpass_4th(handle->configs.freq_0 - gap, handle->configs.freq_0 + gap, handle->configs.sample_rate, &handle->bp1200_1, &handle->bp1200_2);
-        init_bandpass_4th(handle->configs.freq_1 - gap, handle->configs.freq_1 + gap, handle->configs.sample_rate, &handle->bp2200_1, &handle->bp2200_2);
-        env_metric_init(&handle->env_metric, (float)handle->configs.sample_rate, pconfigFSK_ENVELOPE_TAU_S);
-        handle->half_symbol_sample_size = handle->configs.symbol_sample_size / 2;
-        handle->prev_metric = 0.0f;
-        LOG_INFO("FSK decoder initialized with symbol_sample_size=%d, buffer_symbol_count=%d, \nsample_rate=%d, freq_0=%.1f, freq_1=%.1f, power_threshold=%.2f",
-                 handle->configs.symbol_sample_size,
-                 handle->configs.buffer_symbol_count,
-                 handle->configs.sample_rate,
-                 handle->configs.freq_0,
-                 handle->configs.freq_1,
-                 handle->configs.power_threshold);
-        LOG_INFO("FSK decoder initialized");
         break;
     case FSK_DECODER_STATE_IDLE:
         if (!circular_buffer_is_empty(&ctx->input_buffer))
@@ -400,41 +182,25 @@ int fsk_decoder_task(fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
         }
         break;
     case FSK_DECODER_STATE_DECODING:
-    {
-        if (circular_buffer_count(&ctx->input_buffer) < 1)
+        if (circular_buffer_is_empty(&ctx->input_buffer))
         {
             handle->state = FSK_DECODER_STATE_IDLE;
             break;
         }
-        if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
-        {
-            if (_process_correlator_samples(handle, ctx) != 0)
-            {
-                ret = -1;
-                break;
-            }
-        }
-        else
-        {
-            _process_afsk_samples(handle, ctx);
-        }
-        break;
-    }
+        return _process_afsk_samples(handle, ctx);
     default:
-        LOG_ERROR("Unknown FSK decoder state");
-        ret = -1;
-        break;
+        LOG_ERROR("FSK decoder is uninitialized");
+        return -1;
     }
 
-failed:
-    return ret;
+    return 0;
 }
 
 bool fsk_decoder_busy(fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
 {
-    if (!handle)
+    if (!handle || !ctx)
     {
-        LOG_ERROR("FSK decoder handle is NULL");
+        LOG_ERROR("FSK decoder handle or context is NULL");
         return false;
     }
 
@@ -449,105 +215,190 @@ bool fsk_decoder_signal_detected(fsk_decoder_handle_t *handle)
         return false;
     }
 
-    if (handle->mode == FSK_DECODER_MODE_CORRELATOR)
-    {
-        return fsk_correlator_signal_detected(&handle->correlator);
-    }
-
     return handle->signal_detected;
 }
 
-int _process_sample(uint16_t sample, fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
+static void _reconfigure_on_next_task(fsk_decoder_handle_t *handle)
 {
-    // Turn DC 12bit sample into float centered around 0
-    float normalized_sample = ((float)sample - 2048.0f) / 2048.0f;
-
-    float filtered_1200_1 = biquad_process(&handle->bp1200_1, normalized_sample);
-    float filtered_1200 = biquad_process(&handle->bp1200_2, filtered_1200_1);
-    float filtered_2200_1 = biquad_process(&handle->bp2200_1, normalized_sample);
-    float filtered_2200 = biquad_process(&handle->bp2200_2, filtered_2200_1);
-
-    float metric = env_metric_process(&handle->env_metric, filtered_1200, filtered_2200);
-    if (metric >= handle->configs.power_threshold && handle->prev_metric < handle->configs.power_threshold)
+    if (handle->state == FSK_DECODER_STATE_IDLE || handle->state == FSK_DECODER_STATE_DECODING)
     {
-        LOG_DEBUG("Rising edge detected: metric = %f", metric);
-        handle->edge_detected = true;
-        handle->metric_ticker = 0; // Reset timer on rising edge
+        handle->state = FSK_DECODER_STATE_INITIALIZING;
     }
-    else if (metric < -handle->configs.power_threshold && handle->prev_metric >= -handle->configs.power_threshold)
+}
+
+static void _build_sine_table(void)
+{
+    if (sine_ready)
     {
-        LOG_DEBUG("Falling edge detected: metric = %f", metric);
-        handle->edge_detected = true;
-        handle->metric_ticker = 0; // Reset timer on falling edge
+        return;
     }
 
-#if pconfig_DEBUG_RECORDING_ENABLED
-    debug_handle_recording(sample);
-#endif
-
-    handle->prev_metric = metric;
-
-    if ((handle->metric_ticker >= handle->half_symbol_sample_size) && (handle->edge_detected || handle->signal_detected))
+    for (int i = 0; i < SINE_SIZE; i++)
     {
-        if (metric >= handle->configs.power_threshold)
-        {
-            LOG_DEBUG("1: %f", metric);
-            handle->signal_detected = true;
-            if (decoder_process_bit(ctx, true))
-            {
-                LOG_ERROR("Failed to process decoded bit");
-                return -1;
-            }
-        }
-        else if (metric < -handle->configs.power_threshold)
-        {
-            LOG_DEBUG("0: %f", metric);
-            handle->signal_detected = true;
-            if (decoder_process_bit(ctx, false))
-            {
-                LOG_ERROR("Failed to process decoded bit");
-                return -1;
-            }
-        }
-        else
-        {
-            handle->signal_detected = false;
-        }
-
-        handle->edge_detected = false;
-        handle->metric_ticker = -handle->half_symbol_sample_size; // Set to negative so we wait a full symbol period before measuring again
+        sine_table[i] = (int16_t)lrintf((float)SINE_AMPLITUDE * sinf(6.28318530718f * (float)i / (float)SINE_SIZE));
     }
-    handle->metric_ticker++;
+    sine_ready = true;
+}
+
+static int _configure(fsk_decoder_handle_t *handle)
+{
+    const uint32_t n = (uint32_t)handle->configs.symbol_sample_size;
+
+    if (n == 0 || handle->configs.sample_rate <= 0 || handle->configs.freq_0 <= 0 ||
+        handle->configs.freq_1 <= 0 || handle->configs.power_threshold <= 0)
+    {
+        LOG_ERROR("FSK decoder is not fully configured");
+        return -1;
+    }
+
+    _build_sine_table();
+
+    const float freq[2] = {handle->configs.freq_0, handle->configs.freq_1};
+    for (int tone = 0; tone < 2; tone++)
+    {
+        handle->phase[tone] = 0;
+        handle->phase_inc[tone] = (uint32_t)((double)freq[tone] * 4294967296.0 / handle->configs.sample_rate + 0.5);
+        handle->phase_lag[tone] = handle->phase_inc[tone] * n; // wraps modulo 2^32
+        handle->sum_i[tone] = 0;
+        handle->sum_q[tone] = 0;
+    }
+
+    memset(handle->history, 0, sizeof(handle->history));
+    handle->history_pos = 0;
+    handle->window_energy = 0;
+    handle->primed = false;
+
+    handle->clock_step = (uint32_t)(4294967296.0 / n + 0.5);
+    handle->purity_scale = 2.0f / ((float)n * (float)SINE_AMPLITUDE * (float)SINE_AMPLITUDE);
+    handle->weak_symbols = 0;
+    handle->timing_error = SQUELCH_NO_SIGNAL;
+    handle->signal_detected = false;
+    fsk_decoder_reset_symbol_timing(handle);
+
+    LOG_INFO("FSK decoder configured: %u samples/symbol", (unsigned)n);
 
     return 0;
 }
 
-int _process_afsk_samples(fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
+static inline void _correlate(fsk_decoder_handle_t *handle, int tone, int32_t x, int32_t x_old)
 {
-    int ret = 0;
+    const uint32_t phase = handle->phase[tone];
+    const uint32_t old = phase - handle->phase_lag[tone]; // phase used for x_old
+    const uint32_t i = phase >> (32 - SINE_BITS);
+    const uint32_t j = old >> (32 - SINE_BITS);
 
-    if (!handle || !ctx)
+    // Add the newest product and remove exactly the one leaving the window
+    handle->sum_i[tone] += x * sine_table[(i + SINE_SIZE / 4) & (SINE_SIZE - 1)] -
+                           x_old * sine_table[(j + SINE_SIZE / 4) & (SINE_SIZE - 1)];
+    handle->sum_q[tone] += x * sine_table[i] - x_old * sine_table[j];
+    handle->phase[tone] = phase + handle->phase_inc[tone];
+}
+
+static inline float _energy(const fsk_decoder_handle_t *handle, int tone)
+{
+    const float i = (float)handle->sum_i[tone];
+    const float q = (float)handle->sum_q[tone];
+    return i * i + q * q;
+}
+
+// Called once per symbol
+static void _update_squelch(fsk_decoder_handle_t *handle, float best_energy)
+{
+    // Fraction of the window's energy that is one of the two tones
+    float purity = 0.0f;
+    if (handle->window_energy != 0)
     {
-        LOG_ERROR("FSK decoder handle or context is NULL");
+        purity = best_energy * handle->purity_scale / (float)handle->window_energy;
+    }
+
+    if (purity >= handle->configs.power_threshold)
+    {
+        handle->weak_symbols = 0;
+    }
+    else if (handle->weak_symbols < SQUELCH_HANG_SYMBOLS)
+    {
+        handle->weak_symbols++;
+    }
+
+    const uint32_t limit = handle->signal_detected ? SQUELCH_CLOSE_ERROR : SQUELCH_OPEN_ERROR;
+    handle->signal_detected = handle->timing_error < limit &&
+                              handle->weak_symbols < SQUELCH_HANG_SYMBOLS;
+}
+
+static int _process_sample(uint16_t sample, fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
+{
+#if pconfig_DEBUG_RECORDING_ENABLED
+    debug_handle_recording(sample);
+#endif
+
+    if (!handle->primed)
+    {
+        handle->prev_sample = sample;
+        handle->primed = true;
+    }
+
+    // Difference filter: removes the ADC DC offset and boosts the higher tone
+    const int32_t x = (int32_t)sample - (int32_t)handle->prev_sample;
+    handle->prev_sample = sample;
+
+    const uint32_t pos = handle->history_pos;
+    const int32_t x_old = handle->history[pos];
+    handle->history[pos] = (int16_t)x;
+    handle->history_pos = (pos + 1u == (uint32_t)handle->configs.symbol_sample_size) ? 0u : pos + 1u;
+    handle->window_energy += (uint32_t)(x * x) - (uint32_t)(x_old * x_old);
+
+    _correlate(handle, 0, x, x_old);
+    _correlate(handle, 1, x, x_old);
+
+    const float e0 = _energy(handle, 0);
+    const float e1 = _energy(handle, 1);
+    const bool bit = e1 > e0;
+
+    if (bit != handle->last_bit)
+    {
+        const int32_t error = (int32_t)(CLOCK_HALF - handle->clock);
+        const uint32_t size = error < 0 ? 0u - (uint32_t)error : (uint32_t)error;
+        handle->timing_error += (size >> SQUELCH_ERROR_SHIFT) - (handle->timing_error >> SQUELCH_ERROR_SHIFT);
+        handle->clock += (uint32_t)(error >> CLOCK_GAIN_SHIFT);
+        handle->last_bit = bit;
+    }
+
+    const uint32_t previous = handle->clock;
+    handle->clock += handle->clock_step;
+    if (handle->clock >= previous)
+    {
+        return 0; // not a sampling instant yet
+    }
+
+    _update_squelch(handle, bit ? e1 : e0);
+    if (handle->signal_detected && decoder_process_bit(ctx, bit))
+    {
+        LOG_ERROR("Failed to process decoded bit");
         return -1;
     }
 
-    uint16_t sample;
-    size_t processed = 0;
+    return 0;
+}
 
-    while (!circular_buffer_is_empty(&ctx->input_buffer) &&
-           processed < pconfigDECODER_MAX_SAMPLES_PER_TASK)
+static int _process_afsk_samples(fsk_decoder_handle_t *handle, decoder_handle_t *ctx)
+{
+    int ret = 0;
+    uint16_t sample;
+
+    for (size_t processed = 0;
+         processed < pconfigDECODER_MAX_SAMPLES_PER_TASK && !circular_buffer_is_empty(&ctx->input_buffer);
+         processed++)
     {
         if (circular_buffer_pop(&ctx->input_buffer, &sample))
         {
             LOG_ERROR("Failed to pop sample from circular buffer");
-            ret = -1;
-            goto failed;
+            return -1;
         }
-        _process_sample(sample, handle, ctx);
-        processed++;
+        if (_process_sample(sample, handle, ctx))
+        {
+            ret = -1; // keep draining so the input buffer cannot back up
+        }
     }
 
-failed:
     return ret;
 }

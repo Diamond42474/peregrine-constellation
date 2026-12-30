@@ -85,32 +85,23 @@ static inline int bit_stuffer_process(
     {
         s->initialized = true;
         s->last_bit = input;
-        s->consecutive_count = (input == 1) ? 1 : 0;
+        s->consecutive_count = 1;
         return 0;
     }
 
-    if(input == 1)
+    if(input == s->last_bit)
     {
-        if(input == s->last_bit)
-        {
-            s->consecutive_count++;
-        }
-        else
-        {
-            s->last_bit = 1;
-            s->consecutive_count = 1;
-        }
-
-        if(s->consecutive_count == MAX_CONSECUTIVE)
-        {
-            s->emit_stuffed_bit = true;
-        }
+        s->consecutive_count++;
     }
     else
     {
-        // HDLC bit stuffing only breaks runs of 1s; zeros are not stuffed.
-        s->last_bit = 0;
-        s->consecutive_count = 0;
+        s->last_bit = input;
+        s->consecutive_count = 1;
+    }
+
+    if(s->consecutive_count == MAX_CONSECUTIVE)
+    {
+        s->emit_stuffed_bit = true;
     }
 
     return 0;
@@ -127,11 +118,11 @@ static inline int bit_unstuffer_process(
     {
         u->discard_next_bit = false;
 
-        // A 0 after five 1s is the stuffing bit; drop it.
-        if(input == 0)
+        // Opposite bit = stuffed bit
+        if(input != u->last_bit)
         {
-            u->last_bit = 0;
-            u->consecutive_count = 0;
+            u->last_bit = input;
+            u->consecutive_count = 1;
 
             *produced_output = false;
             return 0;
@@ -145,32 +136,23 @@ static inline int bit_unstuffer_process(
     {
         u->initialized = true;
         u->last_bit = input;
-        u->consecutive_count = (input == 1) ? 1 : 0;
+        u->consecutive_count = 1;
         return 0;
     }
 
-    if(input == 1)
+    if(input == u->last_bit)
     {
-        if(input == u->last_bit)
-        {
-            u->consecutive_count++;
-        }
-        else
-        {
-            u->last_bit = 1;
-            u->consecutive_count = 1;
-        }
-
-        if(u->consecutive_count == MAX_CONSECUTIVE)
-        {
-            u->discard_next_bit = true;
-        }
+        u->consecutive_count++;
     }
     else
     {
-        // HDLC bit stuffing only breaks runs of 1s; zeros are not stuffed.
-        u->last_bit = 0;
-        u->consecutive_count = 0;
+        u->last_bit = input;
+        u->consecutive_count = 1;
+    }
+
+    if(u->consecutive_count == MAX_CONSECUTIVE)
+    {
+        u->discard_next_bit = true;
     }
 
     return 0;

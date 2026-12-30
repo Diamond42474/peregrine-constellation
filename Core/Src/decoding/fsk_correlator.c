@@ -10,7 +10,7 @@
 static bool preamble_bit(unsigned index)
 {
     // 0xAA repeated: 1,0,1,0,... MSB-first.  This is the timing preamble,
-    // not the 0x7E frame sync; the byte assembler owns the sync.
+    // not the 0xABBA frame sync; the byte assembler owns the sync.
     return ((pconfigTX_PREAMBLE_VALUE >> (7u - (index & 7u))) & 1u) != 0u;
 }
 

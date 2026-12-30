@@ -20,8 +20,9 @@
 #ifndef pconfigBAUD_RATE
 #define pconfigBAUD_RATE (500)
 #endif
-#define pconfigSYNC_BYTE 0x7E
-#define pconfigSYNC_BITS 8
+#define pconfigSYNC_WORD 0xABBA
+#define pconfigSYNC_BYTES 2
+#define pconfigSYNC_BITS 16
 
 // Timing preamble before the sync word: alternating 1s/0s, sent
 // un-stuffed and 128 bits long.  The receiver can use this for

@@ -23,7 +23,7 @@ int byte_assembler_init(byte_assembler_handle_t *handle)
 
     handle->current_byte = 0;
     handle->bits_collected = 0;
-    handle->preamble = 0x7E; // APRS/HDLC flag
+    handle->preamble = 0xABBA; // 16-bit sync word
     handle->preamble_buffer = 0;
     handle->preamble_found = false;
     handle->state = BYTE_ASSEMBLER_WAITING_FOR_PREAMBLE;
@@ -44,7 +44,7 @@ int byte_assembler_deinit(byte_assembler_handle_t *handle)
     return 0;
 }
 
-int byte_assembler_set_preamble(byte_assembler_handle_t *handle, uint8_t preamble)
+int byte_assembler_set_preamble(byte_assembler_handle_t *handle, uint16_t preamble)
 {
     if (!handle)
     {
@@ -123,9 +123,9 @@ static int _process_bit(byte_assembler_handle_t *handle, decoder_handle_t *ctx, 
 
     if (handle->state == BYTE_ASSEMBLER_WAITING_FOR_PREAMBLE)
     {
-        // Shift in one bit and compare against the 8-bit sync/flag.
+        // Shift in one bit and compare against the 16-bit sync word.
         handle->preamble_buffer =
-            (uint8_t)((handle->preamble_buffer << 1) | (uint8_t)(bit & 1));
+            (uint16_t)((handle->preamble_buffer << 1) | (uint16_t)(bit & 1));
 
         if (handle->preamble_buffer == handle->preamble)
         {
@@ -136,6 +136,13 @@ static int _process_bit(byte_assembler_handle_t *handle, decoder_handle_t *ctx, 
             handle->bits_collected = 0;
 
             bit_unstuffer_reset(&handle->bit_unstuffer); // Reset bit unstuffer state for new packet
+            // The sync word is not data, but its last bit is the previous
+            // bit for the first packet bit.  Match the TX stuffer, which also
+            // starts with a zero run count so the first run is counted from
+            // the first data bit, not from the sync bit.
+            handle->bit_unstuffer.last_bit = (handle->preamble & 0x0001) != 0;
+            handle->bit_unstuffer.consecutive_count = 0;
+            handle->bit_unstuffer.initialized = true;
             handle->state = BYTE_ASSEMBLER_ASSEMBLING;
             if(decoder_sync_word_detected(ctx))
             {

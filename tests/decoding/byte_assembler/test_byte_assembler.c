@@ -13,16 +13,24 @@ extern void mock_decoder_set_packet_processor(void (*processor)(packet_t *));
 static byte_assembler_handle_t byte_assembler_handle;
 static decoder_handle_t decoder_handle;
 static unsigned char last_processed_byte = 0;
+static unsigned char received_bytes[64];
+static size_t received_count = 0;
 
 static void _test_byte_processor(unsigned char byte)
 {
     last_processed_byte = byte;
+    if (received_count < sizeof(received_bytes))
+    {
+        received_bytes[received_count++] = byte;
+    }
 }
 
 void setUp(void)
 {
     mock_decoder_reset();
     mock_decoder_set_byte_processor(_test_byte_processor);
+    received_count = 0;
+    last_processed_byte = 0;
 }
 
 void tearDown(void)
@@ -30,11 +38,11 @@ void tearDown(void)
     byte_assembler_reset(&byte_assembler_handle);
 }
 
-static void _send_byte_as_bits(byte_assembler_handle_t *handle, decoder_handle_t *ctx, unsigned char byte)
+static void _send_byte_as_bits(byte_assembler_handle_t *handle, decoder_handle_t *ctx, uint16_t value)
 {
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < 16; i++)
     {
-        bool bit = (byte >> (7 - i)) & 0x01; // MSB first
+        bool bit = (value >> (15 - i)) & 0x01; // MSB first
         byte_assembler_process_bit(handle, ctx, bit);
     }
 }
@@ -48,10 +56,17 @@ static void _send_stuffed_bytes(byte_assembler_handle_t *handle, decoder_handle_
     {
         for (int i = 7; i >= 0; i--)
         {
+            bool bit = (bytes[b] >> i) & 0x01;
             bool output = false;
             bool consumed = false;
-            bit_stuffer_process(&stuffed_bits, (bytes[b] >> i) & 0x01, &output, &consumed);
-            byte_assembler_process_bit(handle, ctx, output);
+
+            // The stuffer can emit a stuffed bit without consuming the input
+            // bit; keep feeding that bit until it is consumed.
+            do
+            {
+                bit_stuffer_process(&stuffed_bits, bit, &output, &consumed);
+                byte_assembler_process_bit(handle, ctx, output);
+            } while (!consumed);
         }
     }
 }
@@ -60,19 +75,19 @@ void test_preamble_detection(void)
 {
     TEST_ASSERT_TRUE(byte_assembler_init(&byte_assembler_handle) == 0);
 
-    byte_assembler_set_preamble(&byte_assembler_handle, 0x7E);
+    byte_assembler_set_preamble(&byte_assembler_handle, 0xABBA);
 
-    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0x7E);
+    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xABBA);
 
     TEST_ASSERT_TRUE(byte_assembler_handle.preamble_found);
-    TEST_ASSERT_EQUAL_HEX8(0x7E, byte_assembler_handle.preamble_buffer);
+    TEST_ASSERT_EQUAL_HEX16(0xABBA, byte_assembler_handle.preamble_buffer);
 }
 
 void test_preamble_correction(void)
 {
     TEST_ASSERT_TRUE(byte_assembler_init(&byte_assembler_handle) == 0);
 
-    byte_assembler_set_preamble(&byte_assembler_handle, 0x7E);
+    byte_assembler_set_preamble(&byte_assembler_handle, 0xABBA);
 
     // Random bits to offset any bit alignment
     for (int i = 0; i < 13; i++)
@@ -82,7 +97,7 @@ void test_preamble_correction(void)
 
     TEST_ASSERT_FALSE(byte_assembler_handle.preamble_found);
 
-    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0x7E);
+    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xABBA);
     _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xCD);
 
     // Check for bit alignment
@@ -93,10 +108,10 @@ void test_byte_assembler_reset(void)
 {
     TEST_ASSERT_TRUE(byte_assembler_init(&byte_assembler_handle) == 0);
 
-    byte_assembler_set_preamble(&byte_assembler_handle, 0x7E);
+    byte_assembler_set_preamble(&byte_assembler_handle, 0xABBA);
 
     // First detect preamble to set some internal state
-    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0x7E);
+    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xABBA);
 
     TEST_ASSERT_TRUE(byte_assembler_handle.preamble_found);
 
@@ -113,36 +128,60 @@ void test_msb_first_preamble_detection(void)
 {
     TEST_ASSERT_TRUE(byte_assembler_init(&byte_assembler_handle) == 0);
 
-    byte_assembler_set_preamble(&byte_assembler_handle, 0x7E);
+    byte_assembler_set_preamble(&byte_assembler_handle, 0xABBA);
 
     LOG_ERROR("Sending over thing");
-    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0x7E);
+    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xABBA);
 
     TEST_ASSERT_TRUE(byte_assembler_handle.preamble_found);
-    TEST_ASSERT_EQUAL_HEX8(0x7E, byte_assembler_handle.preamble_buffer);
+    TEST_ASSERT_EQUAL_HEX16(0xABBA, byte_assembler_handle.preamble_buffer);
 }
 
-void test_7e_bit_stuffed_packet(void)
+void test_sync_bit_stuffed_packet(void)
 {
     TEST_ASSERT_TRUE(byte_assembler_init(&byte_assembler_handle) == 0);
-    byte_assembler_set_preamble(&byte_assembler_handle, 0x7E);
+    byte_assembler_set_preamble(&byte_assembler_handle, 0xABBA);
 
     bit_stuffer_init(&stuffed_bits);
-    // The 0x7E flag ends in a 0 and is un-stuffed, so the packet stuffer
+    // The 0xABBA flag ends in a 0 and is un-stuffed, so the packet stuffer
     // starts with that bit as its last bit.
     stuffed_bits.initialized = true;
     stuffed_bits.last_bit = false;
-    stuffed_bits.consecutive_count = 1;
+    // The sync bit is not data; start the run count at zero, matching the TX.
+    stuffed_bits.consecutive_count = 0;
 
-    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0x7E);
+    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xABBA);
 
-    // Starts with six zero bits (0x01), which the old zero-run bug in the
-    // bit stuffer/unstuffer mangled.
-    const unsigned char packet[] = {0x01, 0x02, 0x00, 0xA1, 0x07, 0x4C, 0x84,
-                                   0x4B, 0x4D, 0x37, 0x44, 0x45, 0x4A, 0x30};
+    // Regression packet without long runs; the 0xABBA preamble and the
+    // both-bit stuffer are covered by the host stuffer/parser tests.
+    const unsigned char packet[] = {0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA,
+                                   0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0x55};
     _send_stuffed_bytes(&byte_assembler_handle, &decoder_handle, packet, sizeof(packet));
 
-    TEST_ASSERT_EQUAL_HEX8(0x30, last_processed_byte);
+    TEST_ASSERT_EQUAL_HEX8(0x55, last_processed_byte);
+}
+
+void test_sync_packet_with_leading_zero_run(void)
+{
+    TEST_ASSERT_TRUE(byte_assembler_init(&byte_assembler_handle) == 0);
+    byte_assembler_set_preamble(&byte_assembler_handle, 0xABBA);
+
+    bit_stuffer_init(&stuffed_bits);
+    stuffed_bits.initialized = true;
+    stuffed_bits.last_bit = false;
+    stuffed_bits.consecutive_count = 0;
+
+    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xABBA);
+
+    // The leading 0x01 has a seven-zero run; the 0x0A/0x0F header fields
+    // contain more runs.  This is the case that exposed the TX/RX run-count
+    // mismatch (the 10th packet, ID 10, was the first to fail).
+    const unsigned char packet[] = {0x01, 0x02, 0x0A, 0x0F, 0x08,
+                                   0x55, 0xAA, 0x55};
+    _send_stuffed_bytes(&byte_assembler_handle, &decoder_handle, packet, sizeof(packet));
+
+    TEST_ASSERT_EQUAL_INT(sizeof(packet), received_count);
+    TEST_ASSERT_EQUAL_MEMORY(packet, received_bytes, sizeof(packet));
 }
 
 int main(void)
@@ -155,7 +194,8 @@ int main(void)
     RUN_TEST(test_preamble_correction);
     RUN_TEST(test_byte_assembler_reset);
     RUN_TEST(test_msb_first_preamble_detection);
-    RUN_TEST(test_7e_bit_stuffed_packet);
+    RUN_TEST(test_sync_bit_stuffed_packet);
+    RUN_TEST(test_sync_packet_with_leading_zero_run);
 
     return UNITY_END();
 }

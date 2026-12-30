@@ -15,7 +15,7 @@
  * instead integrates both tones over an entire symbol and compares the two
  * correlation powers.  It also finds the symbol-grid phase by matching the
  * 128-bit 0xAA timing preamble, so the start of the capture does not have to
- * be symbol aligned.  The frame sync word (0x7E) is handled by the byte
+ * be symbol aligned.  The frame sync word (0xABBA) is handled by the byte
  * assembler, not the bit decoder.
  *
  * The mode is selected with pconfigDECODER_MODE.  Keep the old envelope path
