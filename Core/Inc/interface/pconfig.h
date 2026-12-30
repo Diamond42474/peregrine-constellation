@@ -21,7 +21,6 @@
 #define pconfigBAUD_RATE (500)
 #endif
 #define pconfigSYNC_WORD 0xABBA
-#define pconfigSYNC_BYTES 2
 #define pconfigSYNC_BITS 16
 
 // Timing preamble before the sync word: alternating 1s/0s, sent
@@ -31,9 +30,6 @@
 #define pconfigTX_PREAMBLE_BYTES (pconfigTX_PREAMBLE_BITS / 8)
 #define pconfigTX_PREAMBLE_VALUE 0xAA
 
-#ifndef pconfigDECODER_MODE
-#define pconfigDECODER_MODE (pconfigBAUD_RATE >= 1200 ? 1 : 0)
-#endif
 #define pconfigMODEM_FREQ_0 (1200)
 #define pconfigMODEM_FREQ_1 (2200)
 

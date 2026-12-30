@@ -7,6 +7,7 @@
  * to generating frames.
  */
 #include "decoding/decoder.h"
+
 #include "c-logger.h"
 #include "decoding/fsk_decoder.h"
 #include "decoding/byte_assembler.h"

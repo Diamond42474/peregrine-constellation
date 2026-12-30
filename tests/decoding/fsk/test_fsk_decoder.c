@@ -14,7 +14,6 @@
 #define POWER_THRESHOLD (0.1f)
 #define SAMPLE_RATE (48000)
 #define SYMBOL_SAMPLE_SIZE (40)      // 1200 baud at 48 kHz
-#define SYMBOL_SAMPLE_SIZE_500 (96)  // 500 baud at 48 kHz
 #define BUFFER_SYMBOL_COUNT (3)      // Minimum of 3 is good for timing recovery
 
 extern void mock_decoder_reset(void);
@@ -255,7 +254,7 @@ static int make_frame_bits(bool *bits, int max_bits, int preamble_bytes)
 
 static void process(void);
 
-static void init_correlator_1200(void)
+static void init_1200(void)
 {
     TEST_ASSERT_TRUE(fsk_decoder_init(&handle) == 0);
     TEST_ASSERT_TRUE(fsk_decoder_set_frequencies(&handle, 1200.0f, 2200.0f) == 0);
@@ -314,11 +313,6 @@ static void send_1200_signal(const bool *tx, int ntx)
     send_signal(tx, ntx, SYMBOL_SAMPLE_SIZE);
 }
 
-static void send_500_signal(const bool *tx, int ntx)
-{
-    send_signal(tx, ntx, SYMBOL_SAMPLE_SIZE_500);
-}
-
 static void check_frame_bits(const bool *received, int nrecv, const bool *tx, int ntx, int tx_sync_bits)
 {
     // The 0xAA preamble is alternating and can hide a bit-phase offset, so
@@ -360,10 +354,10 @@ static void check_frame_bits(const bool *received, int nrecv, const bool *tx, in
     }
 }
 
-void test_correlator_1200(void)
+void test_1200_frame(void)
 {
     LOG_INFO("===== FULL-SYMBOL DECODER 1200 =====");
-    init_correlator_1200();
+    init_1200();
 
     bool tx[20000];
     int ntx = make_frame_bits(tx, sizeof(tx) / sizeof(tx[0]), 32);
@@ -552,7 +546,7 @@ int main(void)
     RUN_TEST(simple_bit_decoding);
     RUN_TEST(detect_signal);
     RUN_TEST(timing_recovery);
-    RUN_TEST(test_correlator_1200);
+    RUN_TEST(test_1200_frame);
 
     return UNITY_END();
 }

@@ -6,7 +6,6 @@ add_library(peregrine-constellation-impl STATIC
 
     ${CMAKE_CURRENT_LIST_DIR}/Src/decoding/decoder.c
     ${CMAKE_CURRENT_LIST_DIR}/Src/decoding/fsk_decoder.c
-    ${CMAKE_CURRENT_LIST_DIR}/Src/decoding/fsk_correlator.c
     ${CMAKE_CURRENT_LIST_DIR}/Src/decoding/byte_assembler.c
     ${CMAKE_CURRENT_LIST_DIR}/Src/decoding/packet_decoder.c
 
