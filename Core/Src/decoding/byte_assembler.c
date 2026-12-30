@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "c-logger.h"
+#include "interface/pconfig.h"
 
 // Prvate function declarations
 static uint16_t swap16(uint16_t v);
@@ -23,7 +24,7 @@ int byte_assembler_init(byte_assembler_handle_t *handle)
 
     handle->current_byte = 0;
     handle->bits_collected = 0;
-    handle->preamble = 0xABBA; // 16-bit sync word
+    handle->preamble = pconfigSYNC_WORD; // 16-bit sync word
     handle->preamble_buffer = 0;
     handle->preamble_found = false;
     handle->state = BYTE_ASSEMBLER_WAITING_FOR_PREAMBLE;

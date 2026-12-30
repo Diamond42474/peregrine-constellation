@@ -3,6 +3,7 @@
 #include "decoding/byte_assembler.h"
 #include "encoding/bit_stuffer.h"
 #include "c-logger.h"
+#include "interface/pconfig.h"
 #include <stdbool.h>
 
 extern void mock_decoder_reset(void);
@@ -75,19 +76,19 @@ void test_preamble_detection(void)
 {
     TEST_ASSERT_TRUE(byte_assembler_init(&byte_assembler_handle) == 0);
 
-    byte_assembler_set_preamble(&byte_assembler_handle, 0xABBA);
+    byte_assembler_set_preamble(&byte_assembler_handle, pconfigSYNC_WORD);
 
-    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xABBA);
+    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, pconfigSYNC_WORD);
 
     TEST_ASSERT_TRUE(byte_assembler_handle.preamble_found);
-    TEST_ASSERT_EQUAL_HEX16(0xABBA, byte_assembler_handle.preamble_buffer);
+    TEST_ASSERT_EQUAL_HEX16(pconfigSYNC_WORD, byte_assembler_handle.preamble_buffer);
 }
 
 void test_preamble_correction(void)
 {
     TEST_ASSERT_TRUE(byte_assembler_init(&byte_assembler_handle) == 0);
 
-    byte_assembler_set_preamble(&byte_assembler_handle, 0xABBA);
+    byte_assembler_set_preamble(&byte_assembler_handle, pconfigSYNC_WORD);
 
     // Random bits to offset any bit alignment
     for (int i = 0; i < 13; i++)
@@ -97,7 +98,7 @@ void test_preamble_correction(void)
 
     TEST_ASSERT_FALSE(byte_assembler_handle.preamble_found);
 
-    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xABBA);
+    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, pconfigSYNC_WORD);
     _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xCD);
 
     // Check for bit alignment
@@ -108,10 +109,10 @@ void test_byte_assembler_reset(void)
 {
     TEST_ASSERT_TRUE(byte_assembler_init(&byte_assembler_handle) == 0);
 
-    byte_assembler_set_preamble(&byte_assembler_handle, 0xABBA);
+    byte_assembler_set_preamble(&byte_assembler_handle, pconfigSYNC_WORD);
 
     // First detect preamble to set some internal state
-    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xABBA);
+    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, pconfigSYNC_WORD);
 
     TEST_ASSERT_TRUE(byte_assembler_handle.preamble_found);
 
@@ -128,31 +129,31 @@ void test_msb_first_preamble_detection(void)
 {
     TEST_ASSERT_TRUE(byte_assembler_init(&byte_assembler_handle) == 0);
 
-    byte_assembler_set_preamble(&byte_assembler_handle, 0xABBA);
+    byte_assembler_set_preamble(&byte_assembler_handle, pconfigSYNC_WORD);
 
     LOG_ERROR("Sending over thing");
-    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xABBA);
+    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, pconfigSYNC_WORD);
 
     TEST_ASSERT_TRUE(byte_assembler_handle.preamble_found);
-    TEST_ASSERT_EQUAL_HEX16(0xABBA, byte_assembler_handle.preamble_buffer);
+    TEST_ASSERT_EQUAL_HEX16(pconfigSYNC_WORD, byte_assembler_handle.preamble_buffer);
 }
 
 void test_sync_bit_stuffed_packet(void)
 {
     TEST_ASSERT_TRUE(byte_assembler_init(&byte_assembler_handle) == 0);
-    byte_assembler_set_preamble(&byte_assembler_handle, 0xABBA);
+    byte_assembler_set_preamble(&byte_assembler_handle, pconfigSYNC_WORD);
 
     bit_stuffer_init(&stuffed_bits);
-    // The 0xABBA flag ends in a 0 and is un-stuffed, so the packet stuffer
+    // The sync word ends in a 0 and is un-stuffed, so the packet stuffer
     // starts with that bit as its last bit.
     stuffed_bits.initialized = true;
     stuffed_bits.last_bit = false;
     // The sync bit is not data; start the run count at zero, matching the TX.
     stuffed_bits.consecutive_count = 0;
 
-    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xABBA);
+    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, pconfigSYNC_WORD);
 
-    // Regression packet without long runs; the 0xABBA preamble and the
+    // Regression packet without long runs; the sync word preamble and the
     // both-bit stuffer are covered by the host stuffer/parser tests.
     const unsigned char packet[] = {0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA,
                                    0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0x55};
@@ -164,14 +165,14 @@ void test_sync_bit_stuffed_packet(void)
 void test_sync_packet_with_leading_zero_run(void)
 {
     TEST_ASSERT_TRUE(byte_assembler_init(&byte_assembler_handle) == 0);
-    byte_assembler_set_preamble(&byte_assembler_handle, 0xABBA);
+    byte_assembler_set_preamble(&byte_assembler_handle, pconfigSYNC_WORD);
 
     bit_stuffer_init(&stuffed_bits);
     stuffed_bits.initialized = true;
     stuffed_bits.last_bit = false;
     stuffed_bits.consecutive_count = 0;
 
-    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, 0xABBA);
+    _send_byte_as_bits(&byte_assembler_handle, &decoder_handle, pconfigSYNC_WORD);
 
     // The leading 0x01 has a seven-zero run; the 0x0A/0x0F header fields
     // contain more runs.  This is the case that exposed the TX/RX run-count

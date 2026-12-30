@@ -186,10 +186,10 @@ static int make_frame_bits(bool *bits, int max_bits, int preamble_bytes)
     uint8_t frame[512 + 2 + 7 + 32];
     for (int i = 0; i < preamble_bytes; i++)
     {
-        frame[i] = 0xAA; // 0xAA timing preamble
+        frame[i] = pconfigTX_PREAMBLE_VALUE; // timing preamble
     }
-    frame[preamble_bytes] = 0xAB; // High byte of the 0xABBA sync word
-    frame[preamble_bytes + 1] = 0xBA; // Low byte of the 0xABBA sync word
+    frame[preamble_bytes] = (uint8_t)(pconfigSYNC_WORD >> 8); // High byte of sync word
+    frame[preamble_bytes + 1] = (uint8_t)(pconfigSYNC_WORD & 0xFF); // Low byte of sync word
 
     uint8_t header[7] = {0x01, 0x02, 0x03, 0x11, 32, 0, 0};
     uint32_t state = 987654321u;
@@ -315,15 +315,18 @@ static void send_1200_signal(const bool *tx, int ntx)
 
 static void check_frame_bits(const bool *received, int nrecv, const bool *tx, int ntx, int tx_sync_bits)
 {
-    // The 0xAA preamble is alternating and can hide a bit-phase offset, so
-    // locate the 0xABBA sync and check the actual header/payload after it.
-    const int sync_bits[16] = {1, 0, 1, 0, 1, 0, 1, 1,
-                              1, 0, 1, 1, 1, 0, 1, 0};
+    // The timing preamble is alternating and can hide a bit-phase offset, so
+    // locate the sync word and check the actual header/payload after it.
+    int sync_bits[pconfigSYNC_BITS];
+    for (int i = 0; i < pconfigSYNC_BITS; i++)
+    {
+        sync_bits[i] = (pconfigSYNC_WORD >> (pconfigSYNC_BITS - 1 - i)) & 1;
+    }
     int sync_index = -1;
-    for (int i = 0; i + 16 <= nrecv; i++)
+    for (int i = 0; i + pconfigSYNC_BITS <= nrecv; i++)
     {
         bool match = true;
-        for (int j = 0; j < 16; j++)
+        for (int j = 0; j < pconfigSYNC_BITS; j++)
         {
             if (received[i + j] != sync_bits[j])
             {
@@ -337,7 +340,7 @@ static void check_frame_bits(const bool *received, int nrecv, const bool *tx, in
             break;
         }
     }
-    TEST_ASSERT_TRUE_MESSAGE(sync_index >= 0, "0xABBA sync not found in decoder output");
+    TEST_ASSERT_TRUE_MESSAGE(sync_index >= 0, "sync word not found in decoder output");
 
     const int tx_sync = tx_sync_bits;
     TEST_ASSERT_TRUE_MESSAGE(nrecv >= sync_index + (ntx - tx_sync),

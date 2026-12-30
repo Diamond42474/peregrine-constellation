@@ -8,6 +8,7 @@
 #include "decoding/fsk_decoder.h"
 #include "decoding/byte_assembler.h"
 
+#include "interface/pconfig.h"
 #include "utils/fsk_utils.h"
 
 #define FQ0 1100.0f
@@ -80,7 +81,7 @@ int main(void)
     fsk_decoder_set_power_threshold(&fsk_decoder, 1E13f);
     // Initialize Byte Assembler
     byte_assembler_init(&byte_assembler);
-    if (byte_assembler_set_preamble(&byte_assembler, 0xABBA))
+    if (byte_assembler_set_preamble(&byte_assembler, pconfigSYNC_WORD))
     {
         LOG_ERROR("Failed to set preamble for byte assembler");
         ret = -1;
@@ -134,10 +135,10 @@ int main(void)
         }
     }
 
-    LOG_INFO("===== Sending test signal (0xABBA) using FSK modulation =====");
+    LOG_INFO("===== Sending test signal (sync word) using FSK modulation =====");
     LOG_INFO("Current samples in buffer: %d", circular_buffer_count(&decoder.input_buffer));
-    send_byte(&decoder, 0xAB, samples_per_bit, sample_rate);
-    send_byte(&decoder, 0xBA, samples_per_bit, sample_rate);
+    send_byte(&decoder, (uint8_t)(pconfigSYNC_WORD >> 8), samples_per_bit, sample_rate);
+    send_byte(&decoder, (uint8_t)(pconfigSYNC_WORD & 0xFF), samples_per_bit, sample_rate);
     // send_byte(&decoder, 0x03, samples_per_bit, sample_rate);
     // send_byte(&decoder, 0xB1, samples_per_bit, sample_rate);
     // send_byte(&decoder, 0x2F, samples_per_bit, sample_rate);

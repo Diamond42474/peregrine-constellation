@@ -124,7 +124,7 @@ int modem_send_packet(modem_handle_t *handle, const packet_t *packet)
         }
     }
 
-    // 16-bit sync word 0xABBA, sent un-stuffed as the frame delimiter.
+    // 16-bit sync word, sent un-stuffed as the frame delimiter.
     uint8_t sync_word[2] = {(uint8_t)(pconfigSYNC_WORD >> 8),
                            (uint8_t)(pconfigSYNC_WORD & 0xFF)};
     if (circular_buffer_push(&handle->tx_buffer, &sync_word[0]) != 0)
@@ -357,7 +357,7 @@ int _handle_tx(modem_handle_t *handle)
     case MODEM_STATE_TX_SYNC:
         bit_unpacker_pop(&handle->bit_unpacker, &handle->tx_buffer, &bit);
         handle->preamble_sent++;
-        if (handle->preamble_sent >= pconfigSYNC_BITS) // 16-bit 0xABBA sync word
+        if (handle->preamble_sent >= pconfigSYNC_BITS) // 16-bit sync word
         {
             // The sync word is not bit-stuffed.  Seed the stuffer with its
             // final bit so the packet's first run is counted correctly.
