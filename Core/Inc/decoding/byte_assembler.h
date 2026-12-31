@@ -12,7 +12,6 @@ typedef struct
     uint16_t preamble;
 
     uint16_t preamble_buffer;
-    int preamble_bits;
     bool preamble_found;
 
     unsigned char current_byte;

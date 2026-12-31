@@ -13,7 +13,8 @@
 typedef enum modem_state
 {
     MODEM_STATE_IDLE,
-    MODEM_STATE_TX_PREAMBLE,
+    MODEM_STATE_TX_TIMING_PREAMBLE,
+    MODEM_STATE_TX_SYNC,
     MODEM_STATE_TX_PACKET,
     MODEM_STATE_RX
 } modem_state_e;

@@ -6,35 +6,56 @@
 #include <stdbool.h>
 #include "utils/circular_buffer.h"
 #include "decoding/decoder.h"
-#include "dsp/filters.h"
+
+// Longest symbol (in ADC samples) the decoder can hold. 96 = 500 baud at 48 kHz.
+// Upper limit is 256, above which the 32-bit correlator sums can overflow.
+#ifndef FSK_DECODER_MAX_SYMBOL_SAMPLES
+#define FSK_DECODER_MAX_SYMBOL_SAMPLES (96)
+#endif
 
 typedef struct fsk_decoder_handle
 {
     struct
     {
-        int symbol_sample_size;  // Size of the ADC sample buffer
-        int sample_rate;            // Sample rate of the ADC
-        int buffer_symbol_count; // Number of symbols to buffer for processing
-        float power_threshold;      // Power threshold for detecting bits
-        float freq_0;               // Frequency representing bit 0
-        float freq_1;               // Frequency representing bit 1
+        int symbol_sample_size;  // ADC samples per symbol
+        int sample_rate;         // Sample rate of the ADC
+        int buffer_symbol_count; // Only used by fsk_decoder_busy()
+        float power_threshold;   // Squelch: minimum tone purity, 0..1
+        float freq_0;            // Frequency representing bit 0
+        float freq_1;            // Frequency representing bit 1
     } configs;
 
+    // Difference filter and one-symbol history
+    bool primed;
+    uint16_t prev_sample;
+    int16_t history[FSK_DECODER_MAX_SYMBOL_SAMPLES];
+    uint32_t history_pos;
+    uint32_t window_energy; // Sum of x^2 over the last symbol
+
+    // Correlators: index 0 = freq_0, index 1 = freq_1
+    uint32_t phase[2];
+    uint32_t phase_inc[2];
+    uint32_t phase_lag[2]; // Phase advance over one symbol
+    int32_t sum_i[2];
+    int32_t sum_q[2];
+
+    // Bit clock (2^32 = one symbol)
+    uint32_t clock;
+    uint32_t clock_step;
+    bool last_bit;
+
+    // Squelch
+    float purity_scale;
+    uint8_t weak_symbols;
+    uint32_t timing_error; // Average tone-change timing error (2^32 = one symbol)
     bool signal_detected;
-    bool edge_detected;
-    int half_symbol_sample_size;
-    int metric_ticker;
-    float prev_metric;
-    env_metric_t env_metric;
-    biquad_t bp1200_1, bp1200_2;
-    biquad_t bp2200_1, bp2200_2;
 
     enum
     {
         FSK_DECODER_STATE_UNINITIALIZED,
         FSK_DECODER_STATE_INITIALIZING,
         FSK_DECODER_STATE_IDLE,
-        FSK_DECODER_STATE_DECODING,     ///< Actively decoding samples
+        FSK_DECODER_STATE_DECODING, ///< Actively decoding samples
     } state;
 } fsk_decoder_handle_t;
 

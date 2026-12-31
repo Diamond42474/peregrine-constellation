@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "c-logger.h"
+#include "interface/pconfig.h"
 
 // Prvate function declarations
 static uint16_t swap16(uint16_t v);
@@ -23,7 +24,7 @@ int byte_assembler_init(byte_assembler_handle_t *handle)
 
     handle->current_byte = 0;
     handle->bits_collected = 0;
-    handle->preamble = 0xABBA; // Default preamble
+    handle->preamble = pconfigSYNC_WORD; // 16-bit sync word
     handle->preamble_buffer = 0;
     handle->preamble_found = false;
     handle->state = BYTE_ASSEMBLER_WAITING_FOR_PREAMBLE;
@@ -53,7 +54,11 @@ int byte_assembler_set_preamble(byte_assembler_handle_t *handle, uint16_t preamb
     }
 
     handle->preamble = preamble;
-
+    handle->preamble_buffer = 0;
+    handle->preamble_found = false;
+    handle->current_byte = 0;
+    handle->bits_collected = 0;
+    handle->state = BYTE_ASSEMBLER_WAITING_FOR_PREAMBLE;
     return 0;
 }
 
@@ -99,7 +104,7 @@ int byte_assembler_reset(byte_assembler_handle_t *handle)
     handle->bits_collected = 0;
     handle->preamble_buffer = 0;
     handle->preamble_found = false;
-
+    handle->state = BYTE_ASSEMBLER_WAITING_FOR_PREAMBLE;
     return 0;
 }
 
@@ -117,56 +122,41 @@ static int _process_bit(byte_assembler_handle_t *handle, decoder_handle_t *ctx, 
         return -1;
     }
 
-    switch (handle->state)
+    if (handle->state == BYTE_ASSEMBLER_WAITING_FOR_PREAMBLE)
     {
-    case BYTE_ASSEMBLER_WAITING_FOR_PREAMBLE:
+        // Shift in one bit and compare against the 16-bit sync word.
+        handle->preamble_buffer =
+            (uint16_t)((handle->preamble_buffer << 1) | (uint16_t)(bit & 1));
 
-        break;
-    case BYTE_ASSEMBLER_ASSEMBLING:
-        break;
-    default:
-        LOG_ERROR("Invalid byte assembler state");
-        ret = -1;
-        goto failed;
-        break;
-    }
-
-    handle->preamble_buffer =
-        (handle->preamble_buffer << 1) |
-        (uint16_t)(bit & 1);
-
-    uint16_t preamble = handle->preamble_buffer;
-
-    LOG_DEBUG("Preamble buffer: 0x%04X", preamble);
-
-    if (preamble == handle->preamble)
-    {
-        handle->preamble_found = true;
-        LOG_DEBUG("Preamble detected, aligning bytes");
-        // Reset byte assembly state
-        handle->current_byte = 0;
-        handle->bits_collected = 0;
-
-        uint8_t hi = (preamble >> 8) & 0xFF;
-        uint8_t lo = preamble & 0xFF;
-
-        bit_unstuffer_reset(&handle->bit_unstuffer); // Reset bit unstuffer state for new packet
-        handle->state = BYTE_ASSEMBLER_ASSEMBLING;
-        if(decoder_sync_word_detected(ctx))
+        if (handle->preamble_buffer == handle->preamble)
         {
-            LOG_ERROR("Failed to notify decoder of sync word");
-            return -1;
+            handle->preamble_found = true;
+            LOG_DEBUG("Sync detected, aligning bytes");
+            // Reset byte assembly state
+            handle->current_byte = 0;
+            handle->bits_collected = 0;
+
+            bit_unstuffer_reset(&handle->bit_unstuffer); // Reset bit unstuffer state for new packet
+            // The sync word is not data, but its last bit is the previous
+            // bit for the first packet bit.  Match the TX stuffer, which also
+            // starts with a zero run count so the first run is counted from
+            // the first data bit, not from the sync bit.
+            handle->bit_unstuffer.last_bit = (handle->preamble & 0x0001) != 0;
+            handle->bit_unstuffer.consecutive_count = 0;
+            handle->bit_unstuffer.initialized = true;
+            handle->state = BYTE_ASSEMBLER_ASSEMBLING;
+            if(decoder_sync_word_detected(ctx))
+            {
+                LOG_ERROR("Failed to notify decoder of sync word");
+                return -1;
+            }
         }
         return 0;
     }
 
-    if (!handle->preamble_found)
-    {
-        // Still looking for preamble, don't assemble bytes yet
-        return 0;
-    }
-
-    bool valid; 
+    // BYTE_ASSEMBLER_ASSEMBLING: the sync has been found, so subsequent
+    // bits are packet data.  Remove HDLC bit stuffing and assemble bytes.
+    bool valid;
     bit_unstuffer_process(&handle->bit_unstuffer, bit, &bit, &valid);
     if (!valid)
     {
@@ -193,9 +183,4 @@ static int _process_bit(byte_assembler_handle_t *handle, decoder_handle_t *ctx, 
 
 failed:
     return ret;
-}
-
-static uint16_t swap16(uint16_t v)
-{
-    return (v >> 8) | (v << 8);
 }

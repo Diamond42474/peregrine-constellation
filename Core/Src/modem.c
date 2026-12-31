@@ -110,15 +110,31 @@ int modem_send_packet(modem_handle_t *handle, const packet_t *packet)
         return -1;
     }
 
-    uint8_t sync_word[2] = {pconfigPREAMBLE_BYTE_1, pconfigPREAMBLE_BYTE_2};
-    if (circular_buffer_push(&handle->tx_buffer, &sync_word[0]))
+    bit_stuffer_reset(&handle->bit_stuffer);
+
+    // Timing preamble: alternating 1s/0s, sent un-stuffed.  The receiver can
+    // use this for carrier/symbol timing without knowing the frame sync word.
+    for (size_t i = 0; i < pconfigTX_PREAMBLE_BYTES; i++)
     {
-        LOG_ERROR("Failed to push preamble byte 1 to tx buffer");
+        uint8_t preamble_byte = pconfigTX_PREAMBLE_VALUE;
+        if (circular_buffer_push(&handle->tx_buffer, &preamble_byte) != 0)
+        {
+            LOG_ERROR("Failed to push timing preamble byte to tx buffer");
+            return -1;
+        }
+    }
+
+    // 16-bit sync word, sent un-stuffed as the frame delimiter.
+    uint8_t sync_word[2] = {(uint8_t)(pconfigSYNC_WORD >> 8),
+                           (uint8_t)(pconfigSYNC_WORD & 0xFF)};
+    if (circular_buffer_push(&handle->tx_buffer, &sync_word[0]) != 0)
+    {
+        LOG_ERROR("Failed to push sync word byte 1 to tx buffer");
         return -1;
     }
-    if (circular_buffer_push(&handle->tx_buffer, &sync_word[1]))
+    if (circular_buffer_push(&handle->tx_buffer, &sync_word[1]) != 0)
     {
-        LOG_ERROR("Failed to push preamble byte 2 to tx buffer");
+        LOG_ERROR("Failed to push sync word byte 2 to tx buffer");
         return -1;
     }
 
@@ -133,7 +149,8 @@ int modem_send_packet(modem_handle_t *handle, const packet_t *packet)
     time_utils_reset(&handle->ptt_timer);  // Reset PTT timer to start delay before transmission
     ptt_bsp_set_ptt(true);                 // Set PTT high to start transmission
     handle->transmitting = true;
-    handle->state = MODEM_STATE_TX_PREAMBLE;
+    handle->state = MODEM_STATE_TX_TIMING_PREAMBLE;
+    handle->preamble_sent = 0;
 
     return ret;
 }
@@ -267,7 +284,7 @@ static int _init_decoder(modem_handle_t *handle)
         LOG_ERROR("Failed to init byte assembler");
         return -1;
     }
-    if (byte_assembler_set_preamble(&handle->byte_assembler, pconfigPREAMBLE_BYTE_1 << 8 | pconfigPREAMBLE_BYTE_2))
+    if (byte_assembler_set_preamble(&handle->byte_assembler, pconfigSYNC_WORD))
     {
         LOG_ERROR("Failed to set byte assembler preamble");
         return -1;
@@ -328,11 +345,27 @@ int _handle_tx(modem_handle_t *handle)
     bool bit;
     switch (handle->state)
     {
-    case MODEM_STATE_TX_PREAMBLE:
+    case MODEM_STATE_TX_TIMING_PREAMBLE:
         bit_unpacker_pop(&handle->bit_unpacker, &handle->tx_buffer, &bit);
         handle->preamble_sent++;
-        if (handle->preamble_sent >= sizeof(uint16_t) * 8) // 16 bits of preamble (2 bytes)
+        if (handle->preamble_sent >= pconfigTX_PREAMBLE_BITS)
         {
+            handle->state = MODEM_STATE_TX_SYNC;
+            handle->preamble_sent = 0;
+        }
+        break;
+    case MODEM_STATE_TX_SYNC:
+        bit_unpacker_pop(&handle->bit_unpacker, &handle->tx_buffer, &bit);
+        handle->preamble_sent++;
+        if (handle->preamble_sent >= pconfigSYNC_BITS) // 16-bit sync word
+        {
+            // The sync word is not bit-stuffed.  Seed the stuffer with its
+            // final bit so the packet's first run is counted correctly.
+            // The sync bit is not data, so start the run count at zero even
+            // though the previous bit (the last sync bit) is known.
+            handle->bit_stuffer.last_bit = (pconfigSYNC_WORD & 1) != 0;
+            handle->bit_stuffer.consecutive_count = 0;
+            handle->bit_stuffer.initialized = true;
             handle->state = MODEM_STATE_TX_PACKET;
             handle->preamble_sent = 0;
         }

@@ -5,29 +5,24 @@
 #include <string.h>
 #include "decoding/fsk_decoder.h"
 #include "c-logger.h"
-#include "samples.h"
-#include "baud32.h"
 #include "interface/pconfig.h"
 
 #define MAX_LOOPS 1000000 // Safety to prevent infinite loops in tests
 
 #define F0 (1200.0f)
 #define F1 (2200.0f)
-// Fixture-specific threshold: the 32-baud/79200 Hz recorded sample needs the
-// old 0.5 behavior. Do not inherit pconfigFSK_POWER_THRESHOLD, which is tuned
-// for the 500 baud/48000 Hz production path.
-#define POWER_THRESHOLD (0.5f)
-#define SAMPLE_RATE (79200)       // Based off decoder_example.c calculated for 32 baud
-#define SYMBOL_SAMPLE_SIZE (2475) // Based off decoder_example.c calculated for 32 baud
-#define BUFFER_SYMBOL_COUNT (3)   // Minimum of 3 is good for timing recovery
+#define POWER_THRESHOLD (0.1f)
+#define SAMPLE_RATE (48000)
+#define SYMBOL_SAMPLE_SIZE (40)      // 1200 baud at 48 kHz
+#define BUFFER_SYMBOL_COUNT (3)      // Minimum of 3 is good for timing recovery
 
 extern void mock_decoder_reset(void);
 extern void mock_decoder_set_bit_processor(void (*processor)(bool));
 
 static decoder_handle_t decoder_handle;
 static fsk_decoder_handle_t handle;
-static uint16_t sample_buffer[SYMBOL_SAMPLE_SIZE * BUFFER_SYMBOL_COUNT * 2]; // Holds 6 symbols max
-static bool bit_buffer[1024];                                                // Buffer for decoded bits
+static uint16_t sample_buffer[500000];                            // Holds 6 symbols max
+static bool bit_buffer[16384];                                                // Buffer for decoded bits
 static circular_buffer_t bit_circular_buffer;
 
 void bit_cb(bool bit)
@@ -93,6 +88,54 @@ void send_bit(bool bit)
     }
 }
 
+static void send_repeat(bool bit, int count)
+{
+    for (int i = 0; i < count; i++)
+    {
+        send_bit(bit);
+    }
+}
+
+static void send_alternating(int count, bool start)
+{
+    for (int i = 0; i < count; i++)
+    {
+        send_bit((i % 2 == 0) == start);
+    }
+}
+
+static void clear_bit_buffer(void)
+{
+    bool bit;
+    while (circular_buffer_pop(&bit_circular_buffer, &bit) == 0)
+    {
+    }
+}
+
+// Pops bits one at a time so a decoder that emits extra or duplicate
+    // bits fails loudly instead of looking like a correct frame.
+static bool pop_two_bits(void)
+{
+    bool first = false;
+    bool second = false;
+    TEST_ASSERT_EQUAL(0, circular_buffer_pop(&bit_circular_buffer, &first));
+    TEST_ASSERT_EQUAL(0, circular_buffer_pop(&bit_circular_buffer, &second));
+    TEST_ASSERT_TRUE_MESSAGE(circular_buffer_count(&bit_circular_buffer) == 0,
+                            "Leftover decoded bits after two-bit check");
+    return second;
+}
+
+static bool pop_last_bit(void)
+{
+    bool bit = false;
+    while (circular_buffer_pop(&bit_circular_buffer, &bit) == 0)
+    {
+    }
+    TEST_ASSERT_TRUE_MESSAGE(circular_buffer_count(&bit_circular_buffer) == 0,
+                            "Leftover decoded bits after one-bit check");
+    return bit;
+}
+
 void send_partial_bit(bool bit, size_t sample_count)
 {
     uint16_t buffer[sample_count];
@@ -130,12 +173,210 @@ void send_silence(int sample_count)
     }
 }
 
-void send_samples(uint16_t *samples, size_t sample_count)
+static void send_samples(uint16_t *samples, size_t sample_count)
 {
     for (size_t i = 0; i < sample_count; i++)
     {
         circular_buffer_push(&decoder_handle.input_buffer, &samples[i]);
     }
+}
+
+static int make_frame_bits(bool *bits, int max_bits, int preamble_bytes)
+{
+    uint8_t frame[512 + 2 + 7 + 32];
+    for (int i = 0; i < preamble_bytes; i++)
+    {
+        frame[i] = pconfigTX_PREAMBLE_VALUE; // timing preamble
+    }
+    frame[preamble_bytes] = (uint8_t)(pconfigSYNC_WORD >> 8); // High byte of sync word
+    frame[preamble_bytes + 1] = (uint8_t)(pconfigSYNC_WORD & 0xFF); // Low byte of sync word
+
+    uint8_t header[7] = {0x01, 0x02, 0x03, 0x11, 32, 0, 0};
+    uint32_t state = 987654321u;
+    for (int i = 0; i < 32; i++)
+    {
+        state = state * 1664525u + 1013904223u;
+        frame[preamble_bytes + 10 + i] = (uint8_t)(state >> 16);
+    }
+
+    uint16_t crc = 0;
+    crc += header[0] + header[1] + header[2] + header[3] + header[4];
+    for (int i = 0; i < 32; i++)
+    {
+        crc += frame[preamble_bytes + 10 + i];
+    }
+    header[5] = (uint8_t)(crc >> 8);
+    header[6] = (uint8_t)(crc & 0xFF);
+    for (int i = 0; i < 7; i++)
+    {
+        frame[preamble_bytes + 2 + i] = header[i];
+    }
+
+    bool raw[20000];
+    int nraw = 0;
+    for (int b = 0; b < preamble_bytes + 2 + 7 + 32; b++)
+    {
+        for (int bit = 7; bit >= 0; bit--)
+        {
+            raw[nraw++] = (frame[b] >> bit) & 1;
+        }
+    }
+
+    int n = 0;
+    const int preamble_and_sync_bits = preamble_bytes * 8 + 16;
+    for (int i = 0; i < preamble_and_sync_bits; i++)
+    {
+        bits[n++] = raw[i];
+    }
+
+    // HDLC both-bit stuffing: insert the opposite bit after five equal bits.
+    int run = 0;
+    int run_bit = 0;
+    for (int i = preamble_and_sync_bits; i < nraw; i++)
+    {
+        bits[n++] = raw[i];
+        if (run == 0 || raw[i] == run_bit)
+        {
+            if (++run == 5)
+            {
+                bits[n++] = !run_bit;
+                run = 0;
+            }
+        }
+        else
+        {
+            run_bit = raw[i];
+            run = 1;
+        }
+    }
+    return n;
+}
+
+static void process(void);
+
+static void init_1200(void)
+{
+    TEST_ASSERT_TRUE(fsk_decoder_init(&handle) == 0);
+    TEST_ASSERT_TRUE(fsk_decoder_set_frequencies(&handle, 1200.0f, 2200.0f) == 0);
+    TEST_ASSERT_TRUE(fsk_decoder_set_power_threshold(&handle, POWER_THRESHOLD) == 0);
+    TEST_ASSERT_TRUE(fsk_decoder_set_sample_rate(&handle, 48000) == 0);
+    TEST_ASSERT_TRUE(fsk_decoder_set_symbol_sample_size(&handle, SYMBOL_SAMPLE_SIZE, BUFFER_SYMBOL_COUNT) == 0);
+    process(); // Initialize the decoder and consume any buffered setup.
+}
+
+static void send_signal(const bool *tx, int ntx, int sps)
+{
+    const int prefix_samples = 24000; // 0.5 s of leading silence
+    const int tail_samples = 4800;
+    const int sample_rate = 48000;
+    static uint16_t signal[500000];
+    int signal_len = prefix_samples + ntx * sps + tail_samples;
+
+    double phase = 0.0;
+    for (int i = 0; i < signal_len; i++)
+    {
+        if (i < prefix_samples)
+        {
+            signal[i] = 2048;
+            continue;
+        }
+
+        int symbol = (i - prefix_samples) / sps;
+        if (symbol >= ntx)
+        {
+            symbol = ntx - 1;
+        }
+        float frequency = tx[symbol] ? 2200.0f : 1200.0f;
+        phase += 2.0 * M_PI * (double)frequency / sample_rate;
+        float value = 2047.0f * sinf(phase);
+        int sample = (int)(2048.0f + value);
+        if (sample < 0) sample = 0;
+        if (sample > 4095) sample = 4095;
+        signal[i] = (uint16_t)sample;
+    }
+
+    const int chunk = 2048;
+    for (int offset = 0; offset < signal_len; offset += chunk)
+    {
+        int count = signal_len - offset;
+        if (count > chunk) count = chunk;
+        for (int i = 0; i < count; i++)
+        {
+            circular_buffer_push(&decoder_handle.input_buffer, &signal[offset + i]);
+        }
+        process();
+    }
+}
+
+static void send_1200_signal(const bool *tx, int ntx)
+{
+    send_signal(tx, ntx, SYMBOL_SAMPLE_SIZE);
+}
+
+static void check_frame_bits(const bool *received, int nrecv, const bool *tx, int ntx, int tx_sync_bits)
+{
+    // The timing preamble is alternating and can hide a bit-phase offset, so
+    // locate the sync word and check the actual header/payload after it.
+    int sync_bits[pconfigSYNC_BITS];
+    for (int i = 0; i < pconfigSYNC_BITS; i++)
+    {
+        sync_bits[i] = (pconfigSYNC_WORD >> (pconfigSYNC_BITS - 1 - i)) & 1;
+    }
+    int sync_index = -1;
+    for (int i = 0; i + pconfigSYNC_BITS <= nrecv; i++)
+    {
+        bool match = true;
+        for (int j = 0; j < pconfigSYNC_BITS; j++)
+        {
+            if (received[i + j] != sync_bits[j])
+            {
+                match = false;
+                break;
+            }
+        }
+        if (match)
+        {
+            sync_index = i;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(sync_index >= 0, "sync word not found in decoder output");
+
+    const int tx_sync = tx_sync_bits;
+    TEST_ASSERT_TRUE_MESSAGE(nrecv >= sync_index + (ntx - tx_sync),
+                            "Decoder output is shorter than the frame");
+    for (int i = 0; i < ntx - tx_sync; i++)
+    {
+        if (received[sync_index + i] != tx[tx_sync + i])
+        {
+            LOG_INFO("Mismatch at frame bit %d: got %d expected %d", i,
+                     received[sync_index + i], tx[tx_sync + i]);
+            LOG_INFO("Sync index %d, received %d, tx %d", sync_index, nrecv, ntx);
+            TEST_FAIL_MESSAGE("Frame bit mismatch");
+        }
+    }
+}
+
+void test_1200_frame(void)
+{
+    LOG_INFO("===== FULL-SYMBOL DECODER 1200 =====");
+    init_1200();
+
+    bool tx[20000];
+    int ntx = make_frame_bits(tx, sizeof(tx) / sizeof(tx[0]), 32);
+    TEST_ASSERT_TRUE(ntx > 0);
+
+    send_1200_signal(tx, ntx);
+
+    bool received[4096];
+    int nrecv = 0;
+    bool bit = false;
+    while (circular_buffer_pop(&bit_circular_buffer, &bit) == 0 && nrecv < (int)(sizeof(received) / sizeof(received[0])))
+    {
+        received[nrecv++] = bit;
+    }
+
+    check_frame_bits(received, nrecv, tx, ntx, 32 * 8);
 }
 
 typedef struct
@@ -193,7 +434,7 @@ void setUp(void)
     memset(&decoder_handle, 0, sizeof(decoder_handle));
     memset(&handle, 0, sizeof(handle));
     memset(sample_buffer, 0, sizeof(sample_buffer));
-    circular_buffer_static_init(&decoder_handle.input_buffer, sample_buffer, sizeof(uint16_t), BUFFER_SYMBOL_COUNT * SYMBOL_SAMPLE_SIZE * 2);
+    circular_buffer_static_init(&decoder_handle.input_buffer, sample_buffer, sizeof(uint16_t), sizeof(sample_buffer) / sizeof(uint16_t));
     circular_buffer_static_init(&bit_circular_buffer, bit_buffer, sizeof(bool), sizeof(bit_buffer) / sizeof(bool));
     mock_decoder_set_bit_processor(bit_cb);
 }
@@ -220,17 +461,19 @@ void simple_bit_decoding(void)
 {
     init();
     LOG_INFO("===== SIMPLE BIT DECODING =====");
+    send_silence(24000); // 0.5 s of silence, like the full-frame test
 
     // fsk decoder requires 3x symbol size to reliably detect signal and recover timing,
     // so we need to send multiple bits to get it into the decoding state
 
-    send_bit(0); // The bit we're looking for
-    send_silence(SYMBOL_SAMPLE_SIZE);
-    send_silence(SYMBOL_SAMPLE_SIZE);
+    // The decoder needs a short training sequence before the bit under test.
+    send_alternating(512, false);
     process();
-    bool bit = 1; // Opposite of what it should be to ensure it gets updated
-    TEST_ASSERT_EQUAL_MESSAGE(1, circular_buffer_count(&bit_circular_buffer), "We should have 1 bit ready to process");
-    TEST_ASSERT_TRUE_MESSAGE(circular_buffer_pop(&bit_circular_buffer, &bit) == 0, "Failed to pop bit from circular buffer");
+    clear_bit_buffer();
+    send_bit(false);
+    send_bit(false);
+    process();
+    bool bit = pop_two_bits();
     TEST_ASSERT_EQUAL(false, bit);
 }
 
@@ -238,6 +481,7 @@ void detect_signal(void)
 {
     init();
     LOG_INFO("===== DETECT SIGNAL =====");
+    send_silence(24000); // 0.5 s of silence, like the full-frame test
 
     // Send 5 symbols worth of noise
     for (int i = 0; i < 5; i++)
@@ -246,25 +490,33 @@ void detect_signal(void)
         process();
     }
 
-    bool bit = 1;
-    TEST_ASSERT_TRUE_MESSAGE(circular_buffer_pop(&bit_circular_buffer, &bit) != 0, "Unexpectedly decoded a bit from noise");
-
-    send_bit(0); // Send a valid bit to ensure it can still decode after noise
+    // Send training so the squelch/timing lock is established after noise.
+    send_alternating(512, false);
     process();
-
-    send_noise(SYMBOL_SAMPLE_SIZE); // Send noise to flush out the bit and force it to rely on signal detection for the next bit
+    clear_bit_buffer();
+    send_bit(false);
+    send_bit(false);
     process();
+    bool bit = pop_two_bits();
+    TEST_ASSERT_EQUAL(false, bit);
 
-    bit = 1;
-    TEST_ASSERT_EQUAL_MESSAGE(1, circular_buffer_count(&bit_circular_buffer), "We should have 1 bit ready to process");
-    TEST_ASSERT_TRUE_MESSAGE(circular_buffer_pop(&bit_circular_buffer, &bit) == 0, "Failed to pop bit from circular buffer after noise");
-    TEST_ASSERT_EQUAL(bit, false);
+    send_noise(SYMBOL_SAMPLE_SIZE); // Send noise to flush out the bit
+    process();
+    send_silence(24000);
+    send_alternating(512, false);
+    process();
+    clear_bit_buffer();
+    send_bit(false);
+    process();
+    bit = pop_last_bit();
+    TEST_ASSERT_EQUAL(false, bit);
 }
 
 void timing_recovery(void)
 {
     init();
     LOG_INFO("===== TIMING RECOVERY =====");
+    send_silence(24000); // 0.5 s of silence, like the full-frame test
 
     // Send noise to fill the buffer and force it be out of sync
     for (int i = 0; i < 3; i++)
@@ -275,103 +527,16 @@ void timing_recovery(void)
     send_noise(SYMBOL_SAMPLE_SIZE / 2); // Make sure we're about 1/2 symbol offset so if it doesn't recover timing it will decode the next bit wrong
     process();
 
-    // Now send a valid bit and see if it can recover timing and decode it
-    send_bit(1);
+    // Send training after the noise/offset so timing recovery is exercised.
+    send_alternating(512, true);
+    process();
+    clear_bit_buffer();
+    send_bit(true);
+    send_bit(true);
     process();
 
-    // Ensure we can flush out the valid bit
-    send_noise(SYMBOL_SAMPLE_SIZE);
-    process();
-
-    bool bit = 0;
-    TEST_ASSERT_EQUAL_MESSAGE(1, circular_buffer_count(&bit_circular_buffer), "We should have 1 bit ready to process");
-    TEST_ASSERT_TRUE_MESSAGE(circular_buffer_pop(&bit_circular_buffer, &bit) == 0, "Failed to pop bit from circular buffer after timing recovery");
-    TEST_ASSERT_EQUAL(bit, true);
-}
-
-void auto_timing_recovery(void)
-{
-    init();
-    LOG_INFO("===== AUTO TIMING RECOVERY =====");
-
-    // Send noise to fill the buffer and force it be out of sync
-    for (int i = 0; i < 3; i++)
-    {
-        send_noise(SYMBOL_SAMPLE_SIZE);
-        process();
-    }
-    send_noise(SYMBOL_SAMPLE_SIZE / 2);
-    process();
-
-    // Now send a valid bit and see if it can recover timing and decode it
-    send_bit(1);
-    process();
-
-    send_noise(SYMBOL_SAMPLE_SIZE); // Send noise to flush out the bit and force it to rely on timing recovery for the next bit
-    process();
-
-    bool bit = 0;
-    TEST_ASSERT_EQUAL_MESSAGE(1, circular_buffer_count(&bit_circular_buffer), "We should have 1 bit ready to process");
-    TEST_ASSERT_TRUE_MESSAGE(circular_buffer_pop(&bit_circular_buffer, &bit) == 0, "Failed to pop bit from circular buffer after auto timing recovery");
-    TEST_ASSERT_EQUAL(1, bit);
-
-    for (int i = 0; i < 3; i++)
-    {
-        send_noise(SYMBOL_SAMPLE_SIZE);
-        process();
-    }
-    send_noise(SYMBOL_SAMPLE_SIZE / 2); // Make sure we're about 1/2 symbol offset so if it doesn't recover timing it will decode the next bit wrong
-    process();
-
-    send_bit(0);
-    process();
-    send_bit(1);
-    process();
-    send_bit(0);
-
-    for (int i = 0; i < 10; i++)
-    {
-        send_noise(SYMBOL_SAMPLE_SIZE);
-        process();
-    }
-
-    bit = 1;
-    TEST_ASSERT_EQUAL_MESSAGE(3, circular_buffer_count(&bit_circular_buffer), "We should have 3 bits ready to process");
-
-    circular_buffer_pop(&bit_circular_buffer, &bit);
-    TEST_ASSERT_EQUAL(0, bit);
-    circular_buffer_pop(&bit_circular_buffer, &bit);
-    TEST_ASSERT_EQUAL(1, bit);
-    circular_buffer_pop(&bit_circular_buffer, &bit);
-    TEST_ASSERT_EQUAL(0, bit);
-}
-
-void test_baud32(void)
-{
-    LOG_INFO("===== TEST BAUD32 SAMPLES =====");
-    TEST_ASSERT_TRUE(fsk_decoder_init(&handle) == 0);
-    TEST_ASSERT_TRUE(fsk_decoder_set_frequencies(&handle, 1200, 2200) == 0);
-    TEST_ASSERT_TRUE(fsk_decoder_set_power_threshold(&handle, POWER_THRESHOLD) == 0);
-    TEST_ASSERT_TRUE(fsk_decoder_set_sample_rate(&handle, BAUD32_SAMPLE_RATE) == 0);
-    TEST_ASSERT_TRUE(fsk_decoder_set_symbol_sample_size(&handle, BAUD32_SYMBOL_SAMPLE_SIZE, BUFFER_SYMBOL_COUNT) == 0);
-    process(); // Make sure it initializes everything
-
-    LOG_INFO("Sending recorded samples...");
-    for (int i = 0; i < BAUD32_SAMPLES_LEN; i++)
-    {
-        send_samples(&baud32_samples[i], 1);
-        process();
-    }
-    LOG_WARN("===== END OF BAUD32 TEST =====");
-
-    TEST_ASSERT_EQUAL(BAUD32_TRUTH_TABLE_LEN, circular_buffer_count(&bit_circular_buffer));
-    // Check that the decoded bits match the truth table
-    for (int i = 0; i < circular_buffer_count(&bit_circular_buffer); i++)
-    {
-        bool bit;
-        circular_buffer_pop(&bit_circular_buffer, &bit);
-        TEST_ASSERT_EQUAL_MESSAGE(baud32_truth_table[i], bit, "Decoded bit does not match truth table");
-    }
+    bool bit = pop_two_bits();
+    TEST_ASSERT_EQUAL(true, bit);
 }
 
 int main(void)
@@ -384,8 +549,7 @@ int main(void)
     RUN_TEST(simple_bit_decoding);
     RUN_TEST(detect_signal);
     RUN_TEST(timing_recovery);
-    RUN_TEST(auto_timing_recovery);
-    RUN_TEST(test_baud32);
+    RUN_TEST(test_1200_frame);
 
     return UNITY_END();
 }

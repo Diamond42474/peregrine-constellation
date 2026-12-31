@@ -17,10 +17,19 @@
 #define pconfigTTL 10 // Default Time To Live for packets, can be adjusted based on network size and requirements
 
 // Default Encoder/Decoder Configurations
-#define pconfigPREAMBLE_BYTE_1 0xAB
-#define pconfigPREAMBLE_BYTE_2 0xBA
-
+#ifndef pconfigBAUD_RATE
 #define pconfigBAUD_RATE (500)
+#endif
+#define pconfigSYNC_WORD 0xABBA
+#define pconfigSYNC_BITS 16
+
+// Timing preamble before the sync word: alternating 1s/0s, sent
+// un-stuffed and 128 bits long.  The receiver can use this for
+// carrier/symbol timing without knowing the frame sync word.
+#define pconfigTX_PREAMBLE_BITS 128
+#define pconfigTX_PREAMBLE_BYTES (pconfigTX_PREAMBLE_BITS / 8)
+#define pconfigTX_PREAMBLE_VALUE 0xAA
+
 #define pconfigMODEM_FREQ_0 (1200)
 #define pconfigMODEM_FREQ_1 (2200)
 
